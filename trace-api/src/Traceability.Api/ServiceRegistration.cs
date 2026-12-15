@@ -9,7 +9,7 @@ public static class ServiceRegistration
 {
     /// <summary>
     /// Engine lama tetap memakai store in-memory; Fase 1 menambahkan fondasi
-    /// relasional (SQLite) untuk akun, izin, sesi, master, dan WO. Satu-satunya
+    /// relasional (PostgreSQL) untuk akun, izin, sesi, master, dan WO. Satu-satunya
     /// titik ganti provider ada di TraceDb.
     /// </summary>
     public static IServiceCollection AddTraceabilityApi(this IServiceCollection services)
@@ -56,8 +56,7 @@ public static class ServiceRegistration
     {
         return new TraceDbOptions
         {
-            Provider = configuration["Trace:Db:Provider"] ?? "sqlite",
-            Path = configuration["Trace:Db:Path"] ?? "data/traceability.db",
+            ConnectionString = configuration["Trace:Db:ConnectionString"],
             AuthEnforced = !string.Equals(configuration["Trace:Auth:Enforced"], "false", StringComparison.OrdinalIgnoreCase),
             BootstrapAdminEmail = Nullify(configuration["Trace:BootstrapAdmin:Email"]),
             BootstrapAdminPassword = Nullify(configuration["Trace:BootstrapAdmin:Password"]),

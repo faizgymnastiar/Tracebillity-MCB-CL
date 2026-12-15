@@ -5,7 +5,7 @@ namespace Traceability.Application;
 // ---------------------------------------------------------------------------
 // Fase 3 — karantina NG, rework, dan scan OK akhir.
 // Kontrak ini dipakai layar Karantina & Rework serta Fase 4 (packing) untuk
-// membaca unit yang sudah lulus OK akhir tanpa melihat implementasi SQLite.
+// membaca unit yang sudah lulus OK akhir tanpa melihat implementasi database.
 // ---------------------------------------------------------------------------
 
 /// <summary>Pilihan defect aktif pada satu pos, lengkap dengan kode grupnya (SSOT §2).</summary>

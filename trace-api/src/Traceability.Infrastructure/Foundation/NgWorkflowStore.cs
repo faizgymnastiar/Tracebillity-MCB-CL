@@ -1,4 +1,4 @@
-using Microsoft.Data.Sqlite;
+using System.Data.Common;
 using Traceability.Application;
 using Traceability.Domain;
 
@@ -126,7 +126,7 @@ public sealed class NgWorkflowStore
     {
         if (string.IsNullOrWhiteSpace(unitId)) return null;
         using var connection = _db.OpenConnection();
-        return Sql.ReadOne(connection, $"{UnitSelect} WHERE u.id = $id;", MapUnit, ("$id", unitId));
+        return Sql.ReadOne(connection, $"{UnitSelect} WHERE u.id = @id;", MapUnit, ("@id", unitId));
     }
 
     public UnitRecord? FindUnitByLabel(string labelId)
@@ -145,14 +145,14 @@ public sealed class NgWorkflowStore
     {
         if (string.IsNullOrWhiteSpace(eventId)) return null;
         using var connection = _db.OpenConnection();
-        return Sql.ReadOne(connection, $"{NgEventSelect} WHERE id = $id;", MapNgEvent, ("$id", eventId));
+        return Sql.ReadOne(connection, $"{NgEventSelect} WHERE id = @id;", MapNgEvent, ("@id", eventId));
     }
 
     public ReworkEventRecord? FindReworkEvent(string eventId)
     {
         if (string.IsNullOrWhiteSpace(eventId)) return null;
         using var connection = _db.OpenConnection();
-        return Sql.ReadOne(connection, $"{ReworkSelect} WHERE id = $id;", MapRework, ("$id", eventId));
+        return Sql.ReadOne(connection, $"{ReworkSelect} WHERE id = @id;", MapRework, ("@id", eventId));
     }
 
     public OkScanRecord? FindOkScan(string unitId)
@@ -177,30 +177,30 @@ public sealed class NgWorkflowStore
     public List<UnitRecord> UnitsByStatus(string status, int limit)
     {
         using var connection = _db.OpenConnection();
-        var sql = $"{UnitSelect} WHERE u.status = $status ORDER BY u.last_event_at_utc DESC, u.id DESC";
+        var sql = $"{UnitSelect} WHERE u.status = @status ORDER BY u.last_event_at_utc DESC, u.id DESC";
         if (limit > 0) sql += $" LIMIT {limit}";
-        return Sql.ReadList(connection, sql + ";", MapUnit, ("$status", status));
+        return Sql.ReadList(connection, sql + ";", MapUnit, ("@status", status));
     }
 
     public (List<UnitRecord> Items, int Total) QueryUnits(string? search, string? status, int page, int pageSize)
     {
         using var connection = _db.OpenConnection();
-        var where = "WHERE ($status IS NULL OR u.status = $status)";
+        var where = "WHERE (@status IS NULL OR u.status = @status)";
         var like = LikeTerm(search);
         if (like is not null)
         {
-            where += " AND (u.serial LIKE $like ESCAPE '\\' OR u.label_id LIKE $like ESCAPE '\\' " +
-                     "OR u.origin_wo_number LIKE $like ESCAPE '\\' OR u.target_wo_number LIKE $like ESCAPE '\\' " +
-                     "OR u.id LIKE $like ESCAPE '\\')";
+            where += " AND (lower(u.serial) LIKE lower(@like) ESCAPE '\\' OR lower(u.label_id) LIKE lower(@like) ESCAPE '\\' " +
+                     "OR lower(u.origin_wo_number) LIKE lower(@like) ESCAPE '\\' OR lower(u.target_wo_number) LIKE lower(@like) ESCAPE '\\' " +
+                     "OR lower(u.id) LIKE lower(@like) ESCAPE '\\')";
         }
 
-        var parameters = new (string, object?)[] { ("$status", status), ("$like", like) };
+        var parameters = new (string, object?)[] { ("@status", status), ("@like", like) };
         var total = Sql.ScalarLong(connection, $"SELECT COUNT(1) FROM units u {where};", parameters);
         var rows = Sql.ReadList(connection,
-            $"{UnitSelect} {where} ORDER BY u.last_event_at_utc DESC, u.id DESC LIMIT $limit OFFSET $offset;",
+            $"{UnitSelect} {where} ORDER BY u.last_event_at_utc DESC, u.id DESC LIMIT @limit OFFSET @offset;",
             MapUnit, parameters
-                .Append(("$limit", pageSize))
-                .Append(("$offset", (page - 1) * pageSize))
+                .Append(("@limit", pageSize))
+                .Append(("@offset", (page - 1) * pageSize))
                 .ToArray());
         return (rows, (int)total);
     }
@@ -218,14 +218,14 @@ public sealed class NgWorkflowStore
             QcHold = (int)Sql.ScalarLong(connection,
                 "SELECT COUNT(1) FROM units WHERE status = 'QC_HOLD';"),
             OkFinalToday = (int)Sql.ScalarLong(connection,
-                "SELECT COUNT(1) FROM unit_ok_scans WHERE occurred_at_utc >= $from AND occurred_at_utc < $to;",
-                ("$from", fromUtc), ("$to", toUtc)),
+                "SELECT COUNT(1) FROM unit_ok_scans WHERE occurred_at_utc >= @from AND occurred_at_utc < @to;",
+                ("@from", fromUtc), ("@to", toUtc)),
             NgEventsToday = (int)Sql.ScalarLong(connection,
-                "SELECT COUNT(1) FROM unit_ng_events WHERE occurred_at_utc >= $from AND occurred_at_utc < $to;",
-                ("$from", fromUtc), ("$to", toUtc)),
+                "SELECT COUNT(1) FROM unit_ng_events WHERE occurred_at_utc >= @from AND occurred_at_utc < @to;",
+                ("@from", fromUtc), ("@to", toUtc)),
             ReworkToday = (int)Sql.ScalarLong(connection,
-                "SELECT COUNT(1) FROM unit_rework_events WHERE performed_at_utc >= $from AND performed_at_utc < $to;",
-                ("$from", fromUtc), ("$to", toUtc)),
+                "SELECT COUNT(1) FROM unit_rework_events WHERE performed_at_utc >= @from AND performed_at_utc < @to;",
+                ("@from", fromUtc), ("@to", toUtc)),
         };
     }
 
@@ -240,13 +240,13 @@ public sealed class NgWorkflowStore
     public NgWriteOutcome RecordFirstNg(NgWriteCommand cmd)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         try
         {
             InsertKey(connection, cmd);
 
             var labelStatus = Sql.ScalarText(connection,
-                "SELECT status FROM ng_labels WHERE id = $id;", ("$id", cmd.LabelId));
+                "SELECT status FROM ng_labels WHERE id = @id;", ("@id", cmd.LabelId));
             if (labelStatus is null)
             {
                 throw FoundationErrors.Conflict("LABEL_UNKNOWN",
@@ -264,12 +264,12 @@ public sealed class NgWorkflowStore
                     $"Label {cmd.LabelId} sudah terikat ke unit lain.");
             }
 
-            // UPDATE bersyarat lebih dulu: lock writer SQLite membuat dua pemindaian
+            // UPDATE bersyarat lebih dulu: lock transaksi tulis membuat dua pemindaian
             // paralel tidak mungkin sama-sama berhasil mengikat label yang sama.
             var bound = Sql.ExecuteCount(connection,
-                "UPDATE ng_labels SET status = 'BOUND', bound_serial = $serial, bound_at_utc = $now " +
-                "WHERE id = $id AND status = 'AVAILABLE';",
-                ("$serial", cmd.Serial), ("$now", cmd.NowUtc), ("$id", cmd.LabelId));
+                "UPDATE ng_labels SET status = 'BOUND', bound_serial = @serial, bound_at_utc = @now " +
+                "WHERE id = @id AND status = 'AVAILABLE';",
+                ("@serial", cmd.Serial), ("@now", cmd.NowUtc), ("@id", cmd.LabelId));
             if (bound != 1)
             {
                 throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
@@ -282,12 +282,12 @@ public sealed class NgWorkflowStore
                 "INSERT INTO units (id, serial, label_id, status, attempts, family_code, sku_code, stage_code, " +
                 "origin_wo_id, origin_wo_number, origin_client, origin_session_id, " +
                 "first_ng_at_utc, last_event_at_utc, created_at_utc, updated_at_utc) " +
-                "VALUES ($id, $serial, $labelId, $status, 0, $family, $sku, $stage, " +
-                "$woId, $woNumber, $client, $session, $now, $now, $now, $now);",
-                ("$id", unitId), ("$serial", cmd.Serial), ("$labelId", cmd.LabelId),
-                ("$status", UnitStatus.Quarantine), ("$family", cmd.FamilyCode), ("$sku", cmd.SkuCode),
-                ("$stage", cmd.StageCode), ("$woId", cmd.WorkOrderId), ("$woNumber", cmd.WorkOrderNumber),
-                ("$client", cmd.WorkOrderClient), ("$session", cmd.SessionId), ("$now", cmd.NowUtc));
+                "VALUES (@id, @serial, @labelId, @status, 0, @family, @sku, @stage, " +
+                "@woId, @woNumber, @client, @session, @now, @now, @now, @now);",
+                ("@id", unitId), ("@serial", cmd.Serial), ("@labelId", cmd.LabelId),
+                ("@status", UnitStatus.Quarantine), ("@family", cmd.FamilyCode), ("@sku", cmd.SkuCode),
+                ("@stage", cmd.StageCode), ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
+                ("@client", cmd.WorkOrderClient), ("@session", cmd.SessionId), ("@now", cmd.NowUtc));
 
             InsertNgEvent(connection, eventId, unitId, 1, 0, NgDisposition.ReworkRequired,
                 cmd.LabelId, cmd);
@@ -296,7 +296,7 @@ public sealed class NgWorkflowStore
             transaction.Commit();
             return new NgWriteOutcome { UnitId = unitId, RecordId = eventId };
         }
-        catch (SqliteException exception) when (IsKeyCollision(exception))
+        catch (DbException exception) when (IsKeyCollision(exception))
         {
             SafeRollback(transaction);
             return Replay(connection, cmd);
@@ -315,7 +315,7 @@ public sealed class NgWorkflowStore
     public NgWriteOutcome RecordRepeatNg(NgWriteCommand cmd)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         try
         {
             InsertKey(connection, cmd);
@@ -346,17 +346,17 @@ public sealed class NgWorkflowStore
             var status = NgAttemptRules.StatusAfterNg(unit.Attempts, cmd.MaxAttempts);
             var disposition = NgAttemptRules.DispositionAfterNg(unit.Attempts, cmd.MaxAttempts);
             var seq = (int)Sql.ScalarLong(connection,
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM unit_ng_events WHERE unit_id = $unitId;",
-                ("$unitId", unit.Id));
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM unit_ng_events WHERE unit_id = @unitId;",
+                ("@unitId", unit.Id));
 
             var eventId = NewId();
             InsertNgEvent(connection, eventId, unit.Id, seq, unit.Attempts, disposition,
                 unit.LabelId ?? cmd.LabelId, cmd);
 
             var changed = Sql.ExecuteCount(connection,
-                "UPDATE units SET status = $status, stage_code = $stage, last_event_at_utc = $now, updated_at_utc = $now " +
-                "WHERE id = $id AND status = 'REWORK_RETEST';",
-                ("$status", status), ("$stage", cmd.StageCode), ("$now", cmd.NowUtc), ("$id", unit.Id));
+                "UPDATE units SET status = @status, stage_code = @stage, last_event_at_utc = @now, updated_at_utc = @now " +
+                "WHERE id = @id AND status = 'REWORK_RETEST';",
+                ("@status", status), ("@stage", cmd.StageCode), ("@now", cmd.NowUtc), ("@id", unit.Id));
             if (changed != 1)
             {
                 throw FoundationErrors.Conflict("STATE_CHANGED",
@@ -367,7 +367,7 @@ public sealed class NgWorkflowStore
             transaction.Commit();
             return new NgWriteOutcome { UnitId = unit.Id, RecordId = eventId };
         }
-        catch (SqliteException exception) when (IsKeyCollision(exception))
+        catch (DbException exception) when (IsKeyCollision(exception))
         {
             SafeRollback(transaction);
             return Replay(connection, cmd);
@@ -386,7 +386,7 @@ public sealed class NgWorkflowStore
     public NgWriteOutcome RecordRework(NgWriteCommand cmd)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         try
         {
             InsertKey(connection, cmd);
@@ -428,20 +428,20 @@ public sealed class NgWorkflowStore
             Sql.Execute(connection,
                 "INSERT INTO unit_rework_events (id, unit_id, attempt_no, ng_event_id, action, " +
                 "actor_account_id, actor_name, shift_code, line_code, session_id, note, performed_at_utc) " +
-                "VALUES ($id, $unitId, $attempt, $ngEventId, $action, $accountId, $actor, $shift, $line, " +
-                "$session, $note, $now);",
-                ("$id", reworkId), ("$unitId", unit.Id), ("$attempt", attemptNo),
-                ("$ngEventId", lastNg.Id), ("$action", cmd.ReworkAction),
-                ("$accountId", cmd.ActorAccountId), ("$actor", cmd.ActorName),
-                ("$shift", cmd.ShiftCode), ("$line", cmd.LineCode), ("$session", cmd.SessionId),
-                ("$note", cmd.Note), ("$now", cmd.NowUtc));
+                "VALUES (@id, @unitId, @attempt, @ngEventId, @action, @accountId, @actor, @shift, @line, " +
+                "@session, @note, @now);",
+                ("@id", reworkId), ("@unitId", unit.Id), ("@attempt", attemptNo),
+                ("@ngEventId", lastNg.Id), ("@action", cmd.ReworkAction),
+                ("@accountId", cmd.ActorAccountId), ("@actor", cmd.ActorName),
+                ("@shift", cmd.ShiftCode), ("@line", cmd.LineCode), ("@session", cmd.SessionId),
+                ("@note", cmd.Note), ("@now", cmd.NowUtc));
 
             var changed = Sql.ExecuteCount(connection,
-                "UPDATE units SET attempts = $attempt, status = 'REWORK_RETEST', " +
-                "last_event_at_utc = $now, updated_at_utc = $now " +
-                "WHERE id = $id AND status = 'NG_QUARANTINE' AND attempts = $current;",
-                ("$attempt", attemptNo), ("$now", cmd.NowUtc), ("$id", unit.Id),
-                ("$current", unit.Attempts));
+                "UPDATE units SET attempts = @attempt, status = 'REWORK_RETEST', " +
+                "last_event_at_utc = @now, updated_at_utc = @now " +
+                "WHERE id = @id AND status = 'NG_QUARANTINE' AND attempts = @current;",
+                ("@attempt", attemptNo), ("@now", cmd.NowUtc), ("@id", unit.Id),
+                ("@current", unit.Attempts));
             if (changed != 1)
             {
                 throw FoundationErrors.Conflict("STATE_CHANGED",
@@ -452,7 +452,7 @@ public sealed class NgWorkflowStore
             transaction.Commit();
             return new NgWriteOutcome { UnitId = unit.Id, RecordId = reworkId };
         }
-        catch (SqliteException exception) when (IsKeyCollision(exception))
+        catch (DbException exception) when (IsKeyCollision(exception))
         {
             SafeRollback(transaction);
             return Replay(connection, cmd);
@@ -471,7 +471,7 @@ public sealed class NgWorkflowStore
     public NgWriteOutcome RecordOkSerial(NgWriteCommand cmd)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         try
         {
             InsertKey(connection, cmd);
@@ -502,35 +502,35 @@ public sealed class NgWorkflowStore
                 "INSERT INTO units (id, serial, label_id, status, attempts, family_code, sku_code, stage_code, " +
                 "target_wo_id, target_wo_number, target_client, target_session_id, " +
                 "first_ng_at_utc, last_event_at_utc, ok_at_utc, ok_actor_name, created_at_utc, updated_at_utc) " +
-                "VALUES ($id, $serial, NULL, 'OK_FINAL', 0, $family, $sku, '', " +
-                "$woId, $woNumber, $client, $session, NULL, $now, $now, $actor, $now, $now);",
-                ("$id", unitId), ("$serial", serial), ("$family", cmd.FamilyCode), ("$sku", cmd.SkuCode),
-                ("$woId", cmd.WorkOrderId), ("$woNumber", cmd.WorkOrderNumber),
-                ("$client", cmd.WorkOrderClient), ("$session", cmd.SessionId),
-                ("$now", cmd.NowUtc), ("$actor", cmd.ActorName));
+                "VALUES (@id, @serial, NULL, 'OK_FINAL', 0, @family, @sku, '', " +
+                "@woId, @woNumber, @client, @session, NULL, @now, @now, @actor, @now, @now);",
+                ("@id", unitId), ("@serial", serial), ("@family", cmd.FamilyCode), ("@sku", cmd.SkuCode),
+                ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
+                ("@client", cmd.WorkOrderClient), ("@session", cmd.SessionId),
+                ("@now", cmd.NowUtc), ("@actor", cmd.ActorName));
 
             Sql.Execute(connection,
                 "INSERT INTO unit_ok_scans (id, unit_id, serial, label_id, mode, wo_target_id, wo_target_number, " +
                 "client, actor_account_id, actor_name, shift_code, line_code, sku_code, session_id, occurred_at_utc) " +
-                "VALUES ($id, $unitId, $serial, NULL, $mode, $woId, $woNumber, $client, $accountId, $actor, " +
-                "$shift, $line, $sku, $session, $now);",
-                ("$id", okId), ("$unitId", unitId), ("$serial", serial),
-                ("$mode", OkScanMode.SerialOnly), ("$woId", cmd.WorkOrderId),
-                ("$woNumber", cmd.WorkOrderNumber), ("$client", cmd.WorkOrderClient),
-                ("$accountId", cmd.ActorAccountId), ("$actor", cmd.ActorName),
-                ("$shift", cmd.ShiftCode), ("$line", cmd.LineCode), ("$sku", cmd.SkuCode),
-                ("$session", cmd.SessionId), ("$now", cmd.NowUtc));
+                "VALUES (@id, @unitId, @serial, NULL, @mode, @woId, @woNumber, @client, @accountId, @actor, " +
+                "@shift, @line, @sku, @session, @now);",
+                ("@id", okId), ("@unitId", unitId), ("@serial", serial),
+                ("@mode", OkScanMode.SerialOnly), ("@woId", cmd.WorkOrderId),
+                ("@woNumber", cmd.WorkOrderNumber), ("@client", cmd.WorkOrderClient),
+                ("@accountId", cmd.ActorAccountId), ("@actor", cmd.ActorName),
+                ("@shift", cmd.ShiftCode), ("@line", cmd.LineCode), ("@sku", cmd.SkuCode),
+                ("@session", cmd.SessionId), ("@now", cmd.NowUtc));
 
             SealKey(connection, cmd.Key, unitId, okId);
             transaction.Commit();
             return new NgWriteOutcome { UnitId = unitId, RecordId = okId };
         }
-        catch (SqliteException exception) when (IsKeyCollision(exception))
+        catch (DbException exception) when (IsKeyCollision(exception))
         {
             SafeRollback(transaction);
             return Replay(connection, cmd);
         }
-        catch (SqliteException exception) when (IsSerialCollision(exception))
+        catch (DbException exception) when (IsSerialCollision(exception))
         {
             SafeRollback(transaction);
             throw FoundationErrors.Conflict("SERIAL_FINISHED",
@@ -550,7 +550,7 @@ public sealed class NgWorkflowStore
     public NgWriteOutcome RecordOkRework(NgWriteCommand cmd)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         try
         {
             InsertKey(connection, cmd);
@@ -562,7 +562,7 @@ public sealed class NgWorkflowStore
             }
 
             var labelStatus = Sql.ScalarText(connection,
-                "SELECT status FROM ng_labels WHERE id = $id;", ("$id", cmd.LabelId));
+                "SELECT status FROM ng_labels WHERE id = @id;", ("@id", cmd.LabelId));
             if (labelStatus is null)
             {
                 throw FoundationErrors.Conflict("LABEL_UNKNOWN",
@@ -624,13 +624,13 @@ public sealed class NgWorkflowStore
             }
 
             var changed = Sql.ExecuteCount(connection,
-                "UPDATE units SET serial = $serial, status = 'OK_FINAL', target_wo_id = $woId, " +
-                "target_wo_number = $woNumber, target_client = $client, target_session_id = $session, " +
-                "ok_at_utc = $now, ok_actor_name = $actor, last_event_at_utc = $now, updated_at_utc = $now " +
-                "WHERE id = $id AND status = 'REWORK_RETEST' AND serial IS NULL;",
-                ("$serial", serial), ("$woId", cmd.WorkOrderId), ("$woNumber", cmd.WorkOrderNumber),
-                ("$client", cmd.WorkOrderClient), ("$session", cmd.SessionId), ("$now", cmd.NowUtc),
-                ("$actor", cmd.ActorName), ("$id", unit.Id));
+                "UPDATE units SET serial = @serial, status = 'OK_FINAL', target_wo_id = @woId, " +
+                "target_wo_number = @woNumber, target_client = @client, target_session_id = @session, " +
+                "ok_at_utc = @now, ok_actor_name = @actor, last_event_at_utc = @now, updated_at_utc = @now " +
+                "WHERE id = @id AND status = 'REWORK_RETEST' AND serial IS NULL;",
+                ("@serial", serial), ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
+                ("@client", cmd.WorkOrderClient), ("@session", cmd.SessionId), ("@now", cmd.NowUtc),
+                ("@actor", cmd.ActorName), ("@id", unit.Id));
             if (changed != 1)
             {
                 throw FoundationErrors.Conflict("STATE_CHANGED",
@@ -638,32 +638,32 @@ public sealed class NgWorkflowStore
             }
 
             Sql.Execute(connection,
-                "UPDATE ng_labels SET bound_serial = $serial WHERE id = $labelId AND bound_serial IS NULL;",
-                ("$serial", serial), ("$labelId", cmd.LabelId));
+                "UPDATE ng_labels SET bound_serial = @serial WHERE id = @labelId AND bound_serial IS NULL;",
+                ("@serial", serial), ("@labelId", cmd.LabelId));
 
             var okId = NewId();
             Sql.Execute(connection,
                 "INSERT INTO unit_ok_scans (id, unit_id, serial, label_id, mode, wo_target_id, wo_target_number, " +
                 "client, actor_account_id, actor_name, shift_code, line_code, sku_code, session_id, occurred_at_utc) " +
-                "VALUES ($id, $unitId, $serial, $labelId, $mode, $woId, $woNumber, $client, $accountId, $actor, " +
-                "$shift, $line, $sku, $session, $now);",
-                ("$id", okId), ("$unitId", unit.Id), ("$serial", serial), ("$labelId", cmd.LabelId),
-                ("$mode", OkScanMode.ReworkPair), ("$woId", cmd.WorkOrderId),
-                ("$woNumber", cmd.WorkOrderNumber), ("$client", cmd.WorkOrderClient),
-                ("$accountId", cmd.ActorAccountId), ("$actor", cmd.ActorName),
-                ("$shift", cmd.ShiftCode), ("$line", cmd.LineCode), ("$sku", cmd.SkuCode),
-                ("$session", cmd.SessionId), ("$now", cmd.NowUtc));
+                "VALUES (@id, @unitId, @serial, @labelId, @mode, @woId, @woNumber, @client, @accountId, @actor, " +
+                "@shift, @line, @sku, @session, @now);",
+                ("@id", okId), ("@unitId", unit.Id), ("@serial", serial), ("@labelId", cmd.LabelId),
+                ("@mode", OkScanMode.ReworkPair), ("@woId", cmd.WorkOrderId),
+                ("@woNumber", cmd.WorkOrderNumber), ("@client", cmd.WorkOrderClient),
+                ("@accountId", cmd.ActorAccountId), ("@actor", cmd.ActorName),
+                ("@shift", cmd.ShiftCode), ("@line", cmd.LineCode), ("@sku", cmd.SkuCode),
+                ("@session", cmd.SessionId), ("@now", cmd.NowUtc));
 
             SealKey(connection, cmd.Key, unit.Id, okId);
             transaction.Commit();
             return new NgWriteOutcome { UnitId = unit.Id, RecordId = okId };
         }
-        catch (SqliteException exception) when (IsKeyCollision(exception))
+        catch (DbException exception) when (IsKeyCollision(exception))
         {
             SafeRollback(transaction);
             return Replay(connection, cmd);
         }
-        catch (SqliteException exception) when (IsSerialCollision(exception))
+        catch (DbException exception) when (IsSerialCollision(exception))
         {
             SafeRollback(transaction);
             throw FoundationErrors.Conflict("SERIAL_BOUND_OTHER",
@@ -681,7 +681,7 @@ public sealed class NgWorkflowStore
     // -----------------------------------------------------------------------
 
     private static void InsertNgEvent(
-        SqliteConnection connection, string eventId, string unitId, int seq, int attemptNo,
+        DbConnection connection, string eventId, string unitId, int seq, int attemptNo,
         string disposition, string labelId, NgWriteCommand cmd)
     {
         Sql.Execute(connection,
@@ -689,40 +689,40 @@ public sealed class NgWorkflowStore
             "defect_id, defect_group, defect_name, attempt_no, disposition, wo_origin_id, wo_origin_number, " +
             "actor_account_id, actor_name, shift_code, line_code, sku_code, family_code, session_id, note, " +
             "occurred_at_utc) " +
-            "VALUES ($id, $unitId, $seq, $labelId, $stageId, $stageCode, $stageName, " +
-            "$defectId, $defectGroup, $defectName, $attempt, $disposition, $woId, $woNumber, " +
-            "$accountId, $actor, $shift, $line, $sku, $family, $session, $note, $now);",
-            ("$id", eventId), ("$unitId", unitId), ("$seq", seq), ("$labelId", labelId),
-            ("$stageId", cmd.StageId), ("$stageCode", cmd.StageCode), ("$stageName", cmd.StageName),
-            ("$defectId", cmd.DefectId), ("$defectGroup", cmd.DefectGroup), ("$defectName", cmd.DefectName),
-            ("$attempt", attemptNo), ("$disposition", disposition),
-            ("$woId", cmd.WorkOrderId), ("$woNumber", cmd.WorkOrderNumber),
-            ("$accountId", cmd.ActorAccountId), ("$actor", cmd.ActorName),
-            ("$shift", cmd.ShiftCode), ("$line", cmd.LineCode), ("$sku", cmd.SkuCode),
-            ("$family", cmd.FamilyCode), ("$session", cmd.SessionId), ("$note", cmd.Note),
-            ("$now", cmd.NowUtc));
+            "VALUES (@id, @unitId, @seq, @labelId, @stageId, @stageCode, @stageName, " +
+            "@defectId, @defectGroup, @defectName, @attempt, @disposition, @woId, @woNumber, " +
+            "@accountId, @actor, @shift, @line, @sku, @family, @session, @note, @now);",
+            ("@id", eventId), ("@unitId", unitId), ("@seq", seq), ("@labelId", labelId),
+            ("@stageId", cmd.StageId), ("@stageCode", cmd.StageCode), ("@stageName", cmd.StageName),
+            ("@defectId", cmd.DefectId), ("@defectGroup", cmd.DefectGroup), ("@defectName", cmd.DefectName),
+            ("@attempt", attemptNo), ("@disposition", disposition),
+            ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
+            ("@accountId", cmd.ActorAccountId), ("@actor", cmd.ActorName),
+            ("@shift", cmd.ShiftCode), ("@line", cmd.LineCode), ("@sku", cmd.SkuCode),
+            ("@family", cmd.FamilyCode), ("@session", cmd.SessionId), ("@note", cmd.Note),
+            ("@now", cmd.NowUtc));
     }
 
     /// <summary>Kunci ditulis paling awal supaya duplikat paralel gagal sebelum menyentuh stok.</summary>
-    private static void InsertKey(SqliteConnection connection, NgWriteCommand cmd)
+    private static void InsertKey(DbConnection connection, NgWriteCommand cmd)
     {
         Sql.Execute(connection,
             "INSERT INTO scan_request_keys (key, operation, request_hash, unit_id, result_ref, created_at_utc) " +
-            "VALUES ($key, $op, $hash, NULL, NULL, $now);",
-            ("$key", cmd.Key), ("$op", cmd.Operation), ("$hash", cmd.Hash), ("$now", cmd.NowUtc));
+            "VALUES (@key, @op, @hash, NULL, NULL, @now);",
+            ("@key", cmd.Key), ("@op", cmd.Operation), ("@hash", cmd.Hash), ("@now", cmd.NowUtc));
     }
 
-    private static void SealKey(SqliteConnection connection, string key, string unitId, string resultRef)
+    private static void SealKey(DbConnection connection, string key, string unitId, string resultRef)
     {
         Sql.Execute(connection,
-            "UPDATE scan_request_keys SET unit_id = $unitId, result_ref = $ref WHERE key = $key;",
-            ("$unitId", unitId), ("$ref", resultRef), ("$key", key));
+            "UPDATE scan_request_keys SET unit_id = @unitId, result_ref = @ref WHERE key = @key;",
+            ("@unitId", unitId), ("@ref", resultRef), ("@key", key));
     }
 
-    private static ScanRequestKeyRecord? FindKeyCore(SqliteConnection connection, string key) =>
+    private static ScanRequestKeyRecord? FindKeyCore(DbConnection connection, string key) =>
         Sql.ReadOne(connection,
             "SELECT key, operation, request_hash, unit_id, result_ref, created_at_utc " +
-            "FROM scan_request_keys WHERE key = $key;",
+            "FROM scan_request_keys WHERE key = @key;",
             (reader) => new ScanRequestKeyRecord
             {
                 Key = Sql.Text(reader, "key"),
@@ -732,10 +732,10 @@ public sealed class NgWorkflowStore
                 ResultRef = Sql.NullableText(reader, "result_ref"),
                 CreatedAtUtc = Sql.Text(reader, "created_at_utc"),
             },
-            ("$key", key));
+            ("@key", key));
 
     /// <summary>Tabrakan kunci = permintaan yang sama sedang/sudah diproses; hasilnya diputar ulang.</summary>
-    private static NgWriteOutcome Replay(SqliteConnection connection, NgWriteCommand cmd)
+    private static NgWriteOutcome Replay(DbConnection connection, NgWriteCommand cmd)
     {
         var row = FindKeyCore(connection, cmd.Key)
             ?? throw FoundationErrors.Conflict("DB_BUSY",
@@ -756,49 +756,49 @@ public sealed class NgWorkflowStore
         };
     }
 
-    private static UnitRecord? ResolveUnitCore(SqliteConnection connection, string reference)
+    private static UnitRecord? ResolveUnitCore(DbConnection connection, string reference)
     {
         var text = (reference ?? string.Empty).Trim();
         if (text.Length == 0) return null;
         var labelId = NgLabelRules.NormalizeLabelId(text) ?? text;
         return Sql.ReadOne(connection,
-            $"{UnitSelect} WHERE u.id = $ref OR u.label_id = $labelId " +
-            "OR (u.serial IS NOT NULL AND u.serial = $ref COLLATE NOCASE) LIMIT 1;",
-            MapUnit, ("$ref", text), ("$labelId", labelId));
+            $"{UnitSelect} WHERE u.id = @ref OR u.label_id = @labelId " +
+            "OR (u.serial IS NOT NULL AND lower(u.serial) = lower(@ref)) LIMIT 1;",
+            MapUnit, ("@ref", text), ("@labelId", labelId));
     }
 
-    private static UnitRecord? FindUnitByLabelCore(SqliteConnection connection, string labelId) =>
+    private static UnitRecord? FindUnitByLabelCore(DbConnection connection, string labelId) =>
         string.IsNullOrWhiteSpace(labelId)
             ? null
-            : Sql.ReadOne(connection, $"{UnitSelect} WHERE u.label_id = $labelId;", MapUnit,
-                ("$labelId", labelId));
+            : Sql.ReadOne(connection, $"{UnitSelect} WHERE u.label_id = @labelId;", MapUnit,
+                ("@labelId", labelId));
 
-    private static UnitRecord? FindUnitBySerialCore(SqliteConnection connection, string serial) =>
+    private static UnitRecord? FindUnitBySerialCore(DbConnection connection, string serial) =>
         string.IsNullOrWhiteSpace(serial)
             ? null
-            : Sql.ReadOne(connection, $"{UnitSelect} WHERE u.serial = $serial COLLATE NOCASE;", MapUnit,
-                ("$serial", serial));
+            : Sql.ReadOne(connection, $"{UnitSelect} WHERE lower(u.serial) = lower(@serial);", MapUnit,
+                ("@serial", serial));
 
-    private static NgEventRecord? LastNgEventCore(SqliteConnection connection, string unitId) =>
-        Sql.ReadOne(connection, $"{NgEventSelect} WHERE unit_id = $unitId ORDER BY seq DESC LIMIT 1;",
-            MapNgEvent, ("$unitId", unitId));
+    private static NgEventRecord? LastNgEventCore(DbConnection connection, string unitId) =>
+        Sql.ReadOne(connection, $"{NgEventSelect} WHERE unit_id = @unitId ORDER BY seq DESC LIMIT 1;",
+            MapNgEvent, ("@unitId", unitId));
 
-    private static List<NgEventRecord> NgEventsCore(SqliteConnection connection, string unitId) =>
-        Sql.ReadList(connection, $"{NgEventSelect} WHERE unit_id = $unitId ORDER BY seq;",
-            MapNgEvent, ("$unitId", unitId));
+    private static List<NgEventRecord> NgEventsCore(DbConnection connection, string unitId) =>
+        Sql.ReadList(connection, $"{NgEventSelect} WHERE unit_id = @unitId ORDER BY seq;",
+            MapNgEvent, ("@unitId", unitId));
 
-    private static List<ReworkEventRecord> ReworkEventsCore(SqliteConnection connection, string unitId) =>
-        Sql.ReadList(connection, $"{ReworkSelect} WHERE unit_id = $unitId ORDER BY attempt_no;",
-            MapRework, ("$unitId", unitId));
+    private static List<ReworkEventRecord> ReworkEventsCore(DbConnection connection, string unitId) =>
+        Sql.ReadList(connection, $"{ReworkSelect} WHERE unit_id = @unitId ORDER BY attempt_no;",
+            MapRework, ("@unitId", unitId));
 
-    private static OkScanRecord? FindOkScanCore(SqliteConnection connection, string unitId) =>
-        Sql.ReadOne(connection, $"{OkSelect} WHERE unit_id = $unitId;", MapOk, ("$unitId", unitId));
+    private static OkScanRecord? FindOkScanCore(DbConnection connection, string unitId) =>
+        Sql.ReadOne(connection, $"{OkSelect} WHERE unit_id = @unitId;", MapOk, ("@unitId", unitId));
 
-    private static OkScanRecord? FindOkScanBySerialCore(SqliteConnection connection, string serial) =>
+    private static OkScanRecord? FindOkScanBySerialCore(DbConnection connection, string serial) =>
         string.IsNullOrWhiteSpace(serial)
             ? null
-            : Sql.ReadOne(connection, $"{OkSelect} WHERE serial = $serial COLLATE NOCASE;", MapOk,
-                ("$serial", serial));
+            : Sql.ReadOne(connection, $"{OkSelect} WHERE lower(serial) = lower(@serial);", MapOk,
+                ("@serial", serial));
 
     private static string? LikeTerm(string? search)
     {
@@ -807,16 +807,14 @@ public sealed class NgWorkflowStore
         return $"%{escaped}%";
     }
 
-    private static bool IsKeyCollision(SqliteException exception) =>
-        exception.SqliteErrorCode == 19 &&
-        exception.Message.Contains("scan_request_keys.key", StringComparison.OrdinalIgnoreCase);
+    private static bool IsKeyCollision(DbException exception) =>
+        Sql.UniqueViolation(exception, "scan_request_keys_pkey");
 
-    private static bool IsSerialCollision(SqliteException exception) =>
-        exception.SqliteErrorCode == 19 &&
-        (exception.Message.Contains("units.serial", StringComparison.OrdinalIgnoreCase) ||
-         exception.Message.Contains("unit_ok_scans.serial", StringComparison.OrdinalIgnoreCase));
+    private static bool IsSerialCollision(DbException exception) =>
+        Sql.UniqueViolation(exception, "ux_units_serial") ||
+        Sql.UniqueViolation(exception, "ux_ok_scans_serial");
 
-    private static void SafeRollback(SqliteTransaction transaction)
+    private static void SafeRollback(DbTransaction transaction)
     {
         try
         {
@@ -824,9 +822,9 @@ public sealed class NgWorkflowStore
         }
         catch (InvalidOperationException)
         {
-            // Transaksi sudah diselesaikan (auto-rollback SQLite).
+            // Transaksi sudah diselesaikan (auto-rollback).
         }
-        catch (SqliteException)
+        catch (DbException)
         {
             // Koneksi sudah ditutup; rollback tidak dapat dilakukan lagi.
         }
@@ -834,7 +832,7 @@ public sealed class NgWorkflowStore
 
     private static string NewId() => Guid.NewGuid().ToString("N");
 
-    private static UnitRecord MapUnit(SqliteDataReader reader) => new()
+    private static UnitRecord MapUnit(DbDataReader reader) => new()
     {
         Id = Sql.Text(reader, "id"),
         Serial = Sql.NullableText(reader, "serial"),
@@ -861,7 +859,7 @@ public sealed class NgWorkflowStore
         UpdatedAtUtc = Sql.Text(reader, "updated_at_utc"),
     };
 
-    private static NgEventRecord MapNgEvent(SqliteDataReader reader) => new()
+    private static NgEventRecord MapNgEvent(DbDataReader reader) => new()
     {
         Id = Sql.Text(reader, "id"),
         UnitId = Sql.Text(reader, "unit_id"),
@@ -888,7 +886,7 @@ public sealed class NgWorkflowStore
         OccurredAtUtc = Sql.Text(reader, "occurred_at_utc"),
     };
 
-    private static ReworkEventRecord MapRework(SqliteDataReader reader) => new()
+    private static ReworkEventRecord MapRework(DbDataReader reader) => new()
     {
         Id = Sql.Text(reader, "id"),
         UnitId = Sql.Text(reader, "unit_id"),
@@ -904,7 +902,7 @@ public sealed class NgWorkflowStore
         PerformedAtUtc = Sql.Text(reader, "performed_at_utc"),
     };
 
-    private static OkScanRecord MapOk(SqliteDataReader reader) => new()
+    private static OkScanRecord MapOk(DbDataReader reader) => new()
     {
         Id = Sql.Text(reader, "id"),
         UnitId = Sql.Text(reader, "unit_id"),

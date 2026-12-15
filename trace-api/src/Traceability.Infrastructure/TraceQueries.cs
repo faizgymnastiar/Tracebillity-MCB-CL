@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Traceability.Application;
 using Traceability.Domain;
+using Traceability.Infrastructure.Foundation;
 
 namespace Traceability.Infrastructure;
 
@@ -75,10 +76,12 @@ public sealed class TraceQueries : ITraceQueryService
     };
 
     private readonly ITraceStore _store;
+    private readonly TraceDb _db;
 
-    public TraceQueries(ITraceStore store)
+    public TraceQueries(ITraceStore store, TraceDb db)
     {
         _store = store;
+        _db = db;
     }
 
     public TraceRecordListResponse ListRecords(RecordQuery query, OperatorContext context)
@@ -86,8 +89,8 @@ public sealed class TraceQueries : ITraceQueryService
         lock (_store.Gate)
         {
             var store = _store.State;
-            EnsureActiveDay(context);
-            var all = BuildRecords(store);
+            using var connection = _db.OpenConnection();
+            var all = ProductionReportRecords.Read(connection, query.Date);
             var search = NormalizeSearch(query.Search, store.Config.BarcodeDelimiter);
             var date = query.Date ?? string.Empty;
             var status = string.IsNullOrWhiteSpace(query.Status) ? "ALL" : query.Status.ToUpperInvariant();
@@ -116,28 +119,16 @@ public sealed class TraceQueries : ITraceQueryService
                 Page = page,
                 PageSize = pageSize,
                 TotalPages = totalPages,
-                LastSyncAt = store.LastSyncAt,
+                LastSyncAt = TraceHelpers.NowIso(),
                 Counts = counts,
-                RecentBoxes = BuildRecentBoxes(store),
-                Focus = BuildFocus(store, search),
             };
         }
     }
 
-    public DailySummaryResponse GetDailySummary(OperatorContext context)
+    public DailySummaryResponse GetDailySummary(OperatorContext context, string? date = null)
     {
-        lock (_store.Gate)
-        {
-            var store = _store.State;
-            EnsureActiveDay(context);
-            var items = ComputeDailySummary(BuildRecords(store));
-            return new DailySummaryResponse
-            {
-                Items = items,
-                TotalDays = items.Count,
-                LastSyncAt = store.LastSyncAt,
-            };
-        }
+        using var connection = _db.OpenConnection();
+        return ProductionReportRecords.Summary(connection, date);
     }
 
     public HomeStats GetHomeStats(OperatorContext context)
@@ -207,34 +198,35 @@ public sealed class TraceQueries : ITraceQueryService
 
     public CsvExport BuildExport(RecordQuery query, IReadOnlyCollection<string> columns, OperatorContext context)
     {
-        lock (_store.Gate)
+        var (selected, rows) = ReadExport(query, columns);
+        return new CsvExport
         {
-            var store = _store.State;
-            EnsureActiveDay(context);
-            var search = NormalizeSearch(query.Search, store.Config.BarcodeDelimiter);
-            var date = query.Date ?? string.Empty;
-            var status = string.IsNullOrWhiteSpace(query.Status) ? "ALL" : query.Status.ToUpperInvariant();
+            Filename = $"LELCO_Traceability_{Wib.DateStamp()}.csv",
+            Content = "\uFEFF" + CsvBuilder.Build(selected.Select(column => column.Label).ToList(), rows),
+        };
+    }
 
-            var selected = columns.Count > 0
-                ? AllExportColumns.Where(column => columns.Contains(column.Key)).ToList()
-                : AllExportColumns.ToList();
+    public byte[] BuildExcel(RecordQuery query, IReadOnlyCollection<string> columns)
+    {
+        var (selected, rows) = ReadExport(query, columns);
+        using var connection = _db.OpenConnection();
+        return ProductionReportWorkbook.Build(query, ProductionReportRecords.Summary(connection, query.Date),
+            selected, rows);
+    }
 
-            var records = BuildRecords(store)
-                .Where(record => MatchesQuery(record, search)
-                    && (date.Length == 0 || record.IsoDate == date)
-                    && (status == "ALL" || record.Category == status))
-                .ToList();
-
-            var headers = selected.Select(column => column.Label).ToList();
-            var rows = records.Select((record, index) =>
-                (IReadOnlyList<string>)selected.Select(column => CellValue(record, column.Key, index)).ToList()).ToList();
-
-            return new CsvExport
-            {
-                Filename = $"LELCO_Traceability_{Wib.DateStamp()}.csv",
-                Content = "\uFEFF" + CsvBuilder.Build(headers, rows),
-            };
-        }
+    private (List<ExportColumn> Columns, List<IReadOnlyList<string>> Rows) ReadExport(
+        RecordQuery query, IReadOnlyCollection<string> columns)
+    {
+        string search;
+        lock (_store.Gate) search = NormalizeSearch(query.Search, _store.State.Config.BarcodeDelimiter);
+        var status = string.IsNullOrWhiteSpace(query.Status) ? "ALL" : query.Status.ToUpperInvariant();
+        var selected = AllExportColumns.Where(column => columns.Count == 0 || columns.Contains(column.Key)).ToList();
+        using var connection = _db.OpenConnection();
+        var rows = ProductionReportRecords.Read(connection, query.Date)
+            .Where(record => MatchesQuery(record, search) && (status == "ALL" || record.Category == status))
+            .Select((record, index) => (IReadOnlyList<string>)selected.Select(column => CellValue(record, column.Key, index)).ToList())
+            .ToList();
+        return (selected, rows);
     }
 
     private DayState EnsureActiveDay(OperatorContext context)

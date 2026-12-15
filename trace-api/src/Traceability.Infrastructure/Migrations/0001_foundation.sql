@@ -4,7 +4,7 @@
 
 CREATE TABLE accounts (
     id                   TEXT PRIMARY KEY,
-    email                TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    email                TEXT NOT NULL UNIQUE,
     full_name            TEXT NOT NULL,
     password_hash        TEXT NOT NULL,
     status               TEXT NOT NULL CHECK (status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',
@@ -83,19 +83,6 @@ CREATE TABLE defects (
     UNIQUE (stage_id, group_code, name)
 );
 
-CREATE TABLE work_orders (
-    id                TEXT PRIMARY KEY,
-    -- FK ke production_sessions (dibuat setelah tabel ini; SQLite mengizinkan
-    -- tabel referensi belum ada saat CREATE, baru ditegakkan saat DML).
-    session_id        TEXT NOT NULL REFERENCES production_sessions (id) ON DELETE CASCADE,
-    number            TEXT NOT NULL,
-    client            TEXT NOT NULL,
-    shipping_reference TEXT NOT NULL DEFAULT '-',
-    target_qty        INTEGER NOT NULL CHECK (target_qty > 0),
-    created_at_utc    TEXT NOT NULL,
-    UNIQUE (session_id, number)
-);
-
 -- Sesi produksi operator. Snapshot kode/nama master disimpan agar perubahan
 -- master tidak mengubah konteks transaksi historis.
 CREATE TABLE production_sessions (
@@ -118,3 +105,16 @@ CREATE TABLE production_sessions (
     ended_at_utc         TEXT
 );
 CREATE INDEX idx_production_sessions_active ON production_sessions (account_id, ended_at_utc);
+
+CREATE TABLE work_orders (
+    id                TEXT PRIMARY KEY,
+    session_id        TEXT NOT NULL REFERENCES production_sessions (id) ON DELETE CASCADE,
+    number            TEXT NOT NULL,
+    client            TEXT NOT NULL,
+    shipping_reference TEXT NOT NULL DEFAULT '-',
+    target_qty        INTEGER NOT NULL CHECK (target_qty > 0),
+    created_at_utc    TEXT NOT NULL,
+    UNIQUE (session_id, number)
+);
+
+CREATE UNIQUE INDEX ux_accounts_email_lower ON accounts (lower(email));

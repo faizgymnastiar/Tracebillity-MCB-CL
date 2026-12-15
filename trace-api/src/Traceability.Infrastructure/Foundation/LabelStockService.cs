@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Data.Sqlite;
+using Npgsql;
 using Traceability.Application;
 using Traceability.Domain;
 
@@ -209,7 +209,7 @@ public sealed class LabelStockService : ILabelStockService
                 $"Sequence {exception.FirstSeq}..{exception.LastSeq} ternyata sudah pernah diterbitkan. " +
                 "Batas tertinggi telah dinaikkan otomatis; ulangi permintaan generate.");
         }
-        catch (SqliteException exception) when (exception.SqliteErrorCode is 5 or 6)
+        catch (PostgresException exception) when (exception.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable)
         {
             throw FoundationErrors.Conflict("DB_BUSY",
                 "Database sedang dipakai transaksi lain. Silakan ulangi permintaan generate.");

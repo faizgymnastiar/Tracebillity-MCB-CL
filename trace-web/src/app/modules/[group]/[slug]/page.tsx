@@ -5,6 +5,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { ApiOfflineNotice } from '@/components/ui/ApiOfflineNotice';
 import { PackingHistory, PackingWorkspace } from '@/components/traceability/PackingWorkspace';
 import { ExportStudioWorkspace } from '@/components/traceability/ExportStudioWorkspace';
+import { getIsoDate, shiftIso } from '@/lib/datetime';
 import { LabelStockWorkspace } from '@/components/traceability/LabelStockWorkspace';
 import { NgReworkWorkspace } from '@/components/traceability/NgReworkWorkspace';
 import { ScanWorkspace } from '@/components/traceability/ScanWorkspace';
@@ -126,13 +127,15 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
 
   if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
 
+  const reportDate = firstValue(query.date) || shiftIso(getIsoDate(), -1);
   const [data, summary] = await Promise.all([
-    listRecords({ search: '', date: firstValue(query.date), status: 'ALL', page: 1, pageSize: 250 }, context),
-    getDailySummary(context),
+    listRecords({ search: '', date: reportDate, status: 'ALL', page: 1, pageSize: 250 }, context),
+    getDailySummary(context, reportDate),
   ]);
   return shell(
     <ExportStudioWorkspace
       initialData={data}
+      initialDate={reportDate}
       initialSummary={summary}
       title={config.uiReportTitle}
       companyName={config.companyName}

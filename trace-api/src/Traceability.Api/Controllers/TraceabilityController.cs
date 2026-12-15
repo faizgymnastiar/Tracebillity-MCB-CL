@@ -125,10 +125,10 @@ public sealed class TraceabilityController : BaseApiController
     }
 
     [HttpGet("daily-summary")]
-    public ActionResult<DailySummaryResponse> DailySummary()
+    public ActionResult<DailySummaryResponse> DailySummary([FromQuery] string? date)
     {
         var caller = RequireCaller(PermissionCatalog.HistoryRead);
-        return Ok(_queries.GetDailySummary(ResolveViewStateContext(caller)));
+        return Ok(_queries.GetDailySummary(ResolveViewStateContext(caller), date));
     }
 
     [HttpGet("home-stats")]
@@ -150,7 +150,8 @@ public sealed class TraceabilityController : BaseApiController
         [FromQuery] string? search,
         [FromQuery] string? date,
         [FromQuery] string? status,
-        [FromQuery] string? columns)
+        [FromQuery] string? columns,
+        [FromQuery] string? format)
     {
         var caller = RequireCaller(PermissionCatalog.HistoryRead);
         var requested = (columns ?? string.Empty)
@@ -166,9 +167,17 @@ public sealed class TraceabilityController : BaseApiController
             Status = ParseStatus(status),
         };
 
+        Response.Headers.CacheControl = "no-store";
+        if (string.Equals(format, "xlsx", StringComparison.OrdinalIgnoreCase))
+        {
+            var stamp = Wib.ParseIsoDate(date) is { } day ? day.ToString("yyyyMMdd") : Wib.DateStamp();
+            return File(_queries.BuildExcel(query, requested),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                $"LELCO_Laporan_Harian_{stamp}.xlsx");
+        }
+
         var csv = _queries.BuildExport(query, requested, ResolveViewStateContext(caller));
         Response.Headers.ContentDisposition = $"attachment; filename=\"{csv.Filename}\"";
-        Response.Headers.CacheControl = "no-store";
         return File(Encoding.UTF8.GetBytes(csv.Content), "text/csv; charset=utf-8");
     }
 

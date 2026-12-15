@@ -7,21 +7,21 @@
 -- berjalan paralel saling menunggu dan tidak pernah memperoleh digit yang sama.
 CREATE TABLE label_sequences (
     name            TEXT PRIMARY KEY,
-    next_value      INTEGER NOT NULL CHECK (next_value > 0),
+    next_value      BIGINT NOT NULL CHECK (next_value > 0),
     updated_at_utc  TEXT NOT NULL
 );
 
 -- Basis kosong siap pakai: tanpa baris seed demo, hanya counter alokasi.
 INSERT INTO label_sequences (name, next_value, updated_at_utc)
-VALUES ('NG', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+VALUES ('NG', 1, CAST(CURRENT_TIMESTAMP AS TEXT));
 
 CREATE TABLE label_batches (
     id                    TEXT PRIMARY KEY,
     namespace             TEXT NOT NULL,
     quantity              INTEGER NOT NULL CHECK (quantity > 0),
     -- Rentang digit yang pernah dialokasikan untuk batch ini (jejak rekonsiliasi).
-    first_seq             INTEGER NOT NULL CHECK (first_seq > 0),
-    last_seq              INTEGER NOT NULL CHECK (last_seq >= first_seq),
+    first_seq             BIGINT NOT NULL CHECK (first_seq > 0),
+    last_seq              BIGINT NOT NULL CHECK (last_seq >= first_seq),
     note                  TEXT NOT NULL DEFAULT '',
     created_by_account_id TEXT NOT NULL REFERENCES accounts (id),
     created_by_name       TEXT NOT NULL,
@@ -35,7 +35,7 @@ CREATE INDEX idx_label_batches_created ON label_batches (created_at_utc DESC);
 -- Label stok lintas WO. Satu ID hanya boleh terikat pada satu unit seumur hidup (SSOT §4).
 CREATE TABLE ng_labels (
     id                TEXT PRIMARY KEY,
-    seq               INTEGER NOT NULL UNIQUE,
+    seq               BIGINT NOT NULL UNIQUE,
     namespace         TEXT NOT NULL,
     -- Payload final disimpan apa adanya agar cetak ulang menghasilkan QR yang sama.
     payload           TEXT NOT NULL UNIQUE,

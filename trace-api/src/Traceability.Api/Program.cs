@@ -6,7 +6,8 @@ using Traceability.Application;
 using Traceability.Infrastructure;
 using Traceability.Infrastructure.Foundation;
 
-var builder = WebApplication.CreateBuilder(args);
+var importPath = args is ["--import-sqlite", var sourcePath] ? sourcePath : null;
+var builder = WebApplication.CreateBuilder(importPath is null ? args : []);
 
 builder.Services
     .AddControllers(options => options.Filters.Add<FoundationExceptionFilter>())
@@ -61,6 +62,12 @@ var app = builder.Build();
 var foundationLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Foundation");
 var traceDb = app.Services.GetRequiredService<TraceDb>();
 var appliedMigrations = traceDb.Initialize();
+if (importPath is not null)
+{
+    foreach (var (table, count) in SqliteImport.Run(traceDb, importPath))
+        foundationLogger.LogInformation("Import {Table}: {Count} baris", table, count);
+    return;
+}
 if (appliedMigrations.Count > 0)
 {
     foreach (var version in appliedMigrations)
@@ -137,7 +144,7 @@ app.MapGet("/", () => Results.Ok(new
 {
     name = "LELCO Traceability API",
     version = "1.0.0",
-    dataSource = "sqlite-foundation + in-memory-engine",
+    dataSource = "postgres-foundation + in-memory-engine",
     db = traceDb.DatabasePath,
     authEnforced = traceDb.Options.AuthEnforced,
 }));

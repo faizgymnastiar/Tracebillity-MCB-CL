@@ -10,5 +10,6 @@ export async function GET(request: Request): Promise<NextResponse> {
     date: searchParams.get('date') ?? '',
     status: searchParams.get('status') ?? 'ALL',
     columns: searchParams.get('columns') ?? '',
+    format: searchParams.get('format') ?? 'csv',
   });
 }

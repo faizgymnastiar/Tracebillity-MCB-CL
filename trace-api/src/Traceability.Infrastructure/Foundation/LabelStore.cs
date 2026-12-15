@@ -1,5 +1,5 @@
 using System.Globalization;
-using Microsoft.Data.Sqlite;
+using System.Data.Common;
 using Traceability.Domain;
 
 namespace Traceability.Infrastructure.Foundation;
@@ -69,7 +69,7 @@ public sealed class LabelStore
     {
         using var connection = _db.OpenConnection();
         var next = Sql.ScalarLong(connection,
-            "SELECT next_value FROM label_sequences WHERE name = $name;", ("$name", NgLabelRules.Namespace));
+            "SELECT next_value FROM label_sequences WHERE name = @name;", ("@name", NgLabelRules.Namespace));
         var max = Sql.ScalarLong(connection, "SELECT COALESCE(MAX(seq), 0) FROM ng_labels;");
         return (next, max);
     }
@@ -81,15 +81,15 @@ public sealed class LabelStore
     public long RaiseNextValue(long requiredHighWaterSeq, string nowUtc)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         var current = Sql.ScalarLong(connection,
-            "SELECT next_value FROM label_sequences WHERE name = $name;", ("$name", NgLabelRules.Namespace));
+            "SELECT next_value FROM label_sequences WHERE name = @name;", ("@name", NgLabelRules.Namespace));
         var target = Math.Max(current, requiredHighWaterSeq + 1);
         if (target != current)
         {
             Sql.Execute(connection,
-                "UPDATE label_sequences SET next_value = $target, updated_at_utc = $now WHERE name = $name;",
-                ("$target", target), ("$now", nowUtc), ("$name", NgLabelRules.Namespace));
+                "UPDATE label_sequences SET next_value = @target, updated_at_utc = @now WHERE name = @name;",
+                ("@target", target), ("@now", nowUtc), ("@name", NgLabelRules.Namespace));
         }
 
         transaction.Commit();
@@ -101,12 +101,12 @@ public sealed class LabelStore
     {
         using var connection = _db.OpenConnection();
         var exists = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM label_sequences WHERE name = $name;", ("$name", NgLabelRules.Namespace));
+            "SELECT COUNT(1) FROM label_sequences WHERE name = @name;", ("@name", NgLabelRules.Namespace));
         if (exists == 0)
         {
             Sql.Execute(connection,
-                "INSERT INTO label_sequences (name, next_value, updated_at_utc) VALUES ($name, 1, $now);",
-                ("$name", NgLabelRules.Namespace), ("$now", nowUtc));
+                "INSERT INTO label_sequences (name, next_value, updated_at_utc) VALUES (@name, 1, @now);",
+                ("@name", NgLabelRules.Namespace), ("@now", nowUtc));
         }
     }
 
@@ -129,7 +129,7 @@ public sealed class LabelStore
     {
         var now = DateTimeOffset.UtcNow.ToString("O");
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
 
         try
         {
@@ -138,8 +138,8 @@ public sealed class LabelStore
 
             // Penyangga terakhir: digit yang sudah tercatat tidak pernah diterbitkan ulang.
             var alreadyTaken = Sql.ScalarLong(connection,
-                "SELECT COUNT(1) FROM ng_labels WHERE seq BETWEEN $first AND $last;",
-                ("$first", firstSeq), ("$last", lastSeq));
+                "SELECT COUNT(1) FROM ng_labels WHERE seq BETWEEN @first AND @last;",
+                ("@first", firstSeq), ("@last", lastSeq));
             if (alreadyTaken > 0)
             {
                 throw new SequenceReuseDetectedException(firstSeq, lastSeq);
@@ -149,20 +149,20 @@ public sealed class LabelStore
             Sql.Execute(connection,
                 "INSERT INTO label_batches (id, namespace, quantity, first_seq, last_seq, note, " +
                 "created_by_account_id, created_by_name, created_at_utc, idempotency_key, request_hash) " +
-                "VALUES ($id, $namespace, $quantity, $first, $last, $note, $accountId, $actor, $created, $key, $hash);",
-                ("$id", batchId), ("$namespace", NgLabelRules.Namespace), ("$quantity", quantity),
-                ("$first", firstSeq), ("$last", lastSeq), ("$note", note),
-                ("$accountId", accountId), ("$actor", actorName), ("$created", now),
-                ("$key", idempotencyKey), ("$hash", requestHash));
+                "VALUES (@id, @namespace, @quantity, @first, @last, @note, @accountId, @actor, @created, @key, @hash);",
+                ("@id", batchId), ("@namespace", NgLabelRules.Namespace), ("@quantity", quantity),
+                ("@first", firstSeq), ("@last", lastSeq), ("@note", note),
+                ("@accountId", accountId), ("@actor", actorName), ("@created", now),
+                ("@key", idempotencyKey), ("@hash", requestHash));
 
             for (var seq = firstSeq; seq <= lastSeq; seq++)
             {
                 Sql.Execute(connection,
                     "INSERT INTO ng_labels (id, seq, namespace, payload, batch_id, status, created_at_utc) " +
-                    "VALUES ($id, $seq, $namespace, $payload, $batchId, 'AVAILABLE', $created);",
-                    ("$id", NgLabelRules.BuildLabelId(seq)), ("$seq", seq),
-                    ("$namespace", NgLabelRules.Namespace), ("$payload", NgLabelRules.BuildPayload(seq)),
-                    ("$batchId", batchId), ("$created", now));
+                    "VALUES (@id, @seq, @namespace, @payload, @batchId, 'AVAILABLE', @created);",
+                    ("@id", NgLabelRules.BuildLabelId(seq)), ("@seq", seq),
+                    ("@namespace", NgLabelRules.Namespace), ("@payload", NgLabelRules.BuildPayload(seq)),
+                    ("@batchId", batchId), ("@created", now));
             }
 
             // Ditulis sebelum commit: ledger tidak boleh tertinggal dari DB, sebaliknya
@@ -174,7 +174,7 @@ public sealed class LabelStore
                 $"Batch {batchId} hilang setelah commit.");
             return new LabelAllocationResult { Batch = batch, Reused = false };
         }
-        catch (SqliteException exception) when (IsIdempotencyCollision(exception))
+        catch (DbException exception) when (IsIdempotencyCollision(exception))
         {
             SafeRollback(transaction);
             var existing = FindBatchByKey(idempotencyKey);
@@ -203,15 +203,15 @@ public sealed class LabelStore
     public NgLabelRecord? FindLabel(string labelId)
     {
         using var connection = _db.OpenConnection();
-        return Sql.ReadOne(connection, $"{LabelSelect} WHERE id = $id;", MapLabel, ("$id", labelId));
+        return Sql.ReadOne(connection, $"{LabelSelect} WHERE id = @id;", MapLabel, ("@id", labelId));
     }
 
     public List<NgLabelRecord> LabelsOfBatch(string batchId, int limit)
     {
         using var connection = _db.OpenConnection();
-        var sql = $"{LabelSelect} WHERE batch_id = $batchId ORDER BY seq";
+        var sql = $"{LabelSelect} WHERE batch_id = @batchId ORDER BY seq";
         if (limit > 0) sql += $" LIMIT {limit}";
-        return Sql.ReadList(connection, sql + ";", MapLabel, ("$batchId", batchId));
+        return Sql.ReadList(connection, sql + ";", MapLabel, ("@batchId", batchId));
     }
 
     public List<NgLabelRecord> LabelsByIds(IReadOnlyList<string> labelIds)
@@ -221,11 +221,11 @@ public sealed class LabelStore
         var placeholders = new List<string>();
         for (var index = 0; index < labelIds.Count; index++)
         {
-            placeholders.Add($"$id{index}");
+            placeholders.Add($"@id{index}");
         }
 
         var parameters = labelIds
-            .Select((id, index) => (Name: $"$id{index}", Value: (object?)id))
+            .Select((id, index) => (Name: $"@id{index}", Value: (object?)id))
             .ToArray();
         return Sql.ReadList(connection,
             $"{LabelSelect} WHERE id IN ({string.Join(", ", placeholders)}) ORDER BY seq;",
@@ -239,13 +239,13 @@ public sealed class LabelStore
         var where = BuildBatchWhere(search);
         var total = Sql.ScalarLong(connection,
             $"SELECT COUNT(1) FROM label_batches b {where}",
-            ("$like", LikeTerm(search)), ("$from", fromUtc), ("$to", toUtc));
+            ("@like", LikeTerm(search)), ("@from", fromUtc), ("@to", toUtc));
 
         var rows = Sql.ReadList(connection,
-            $"{BatchSelect} {where} ORDER BY b.created_at_utc DESC, b.id DESC LIMIT $limit OFFSET $offset;",
+            $"{BatchSelect} {where} ORDER BY b.created_at_utc DESC, b.id DESC LIMIT @limit OFFSET @offset;",
             MapBatch,
-            ("$like", LikeTerm(search)), ("$from", fromUtc), ("$to", toUtc),
-            ("$limit", pageSize), ("$offset", (page - 1) * pageSize));
+            ("@like", LikeTerm(search)), ("@from", fromUtc), ("@to", toUtc),
+            ("@limit", pageSize), ("@offset", (page - 1) * pageSize));
 
         return (rows, (int)total);
     }
@@ -254,16 +254,16 @@ public sealed class LabelStore
         string? batchId, string? status, int page, int pageSize)
     {
         using var connection = _db.OpenConnection();
-        var where = "WHERE ($batchId IS NULL OR batch_id = $batchId) " +
-                    "AND ($status IS NULL OR status = $status)";
+        var where = "WHERE (@batchId IS NULL OR batch_id = @batchId) " +
+                    "AND (@status IS NULL OR status = @status)";
         var total = Sql.ScalarLong(connection,
             $"SELECT COUNT(1) FROM ng_labels {where}",
-            ("$batchId", batchId), ("$status", status));
+            ("@batchId", batchId), ("@status", status));
         var rows = Sql.ReadList(connection,
-            $"{LabelSelect} {where} ORDER BY seq DESC LIMIT $limit OFFSET $offset;",
+            $"{LabelSelect} {where} ORDER BY seq DESC LIMIT @limit OFFSET @offset;",
             MapLabel,
-            ("$batchId", batchId), ("$status", status),
-            ("$limit", pageSize), ("$offset", (page - 1) * pageSize));
+            ("@batchId", batchId), ("@status", status),
+            ("@limit", pageSize), ("@offset", (page - 1) * pageSize));
         return (rows, (int)total);
     }
 
@@ -279,8 +279,8 @@ public sealed class LabelStore
     public int CountBatchLabels(string batchId)
     {
         using var connection = _db.OpenConnection();
-        return (int)Sql.ScalarLong(connection, "SELECT COUNT(1) FROM ng_labels WHERE batch_id = $batchId;",
-            ("$batchId", batchId));
+        return (int)Sql.ScalarLong(connection, "SELECT COUNT(1) FROM ng_labels WHERE batch_id = @batchId;",
+            ("@batchId", batchId));
     }
 
     // -----------------------------------------------------------------------
@@ -292,14 +292,14 @@ public sealed class LabelStore
     {
         if (labelIds.Count == 0) return false;
         using var connection = _db.OpenConnection();
-        var placeholders = string.Join(", ", labelIds.Select((_, index) => $"$id{index}"));
+        var placeholders = string.Join(", ", labelIds.Select((_, index) => $"@id{index}"));
         var parameters = labelIds
-            .Select((id, index) => (Name: $"$id{index}", Value: (object?)id))
+            .Select((id, index) => (Name: $"@id{index}", Value: (object?)id))
             .ToArray();
         var found = Sql.ScalarLong(connection,
             $"SELECT COUNT(1) FROM print_job_labels jl JOIN print_jobs j ON j.id = jl.job_id " +
-            $"WHERE j.batch_id = $batchId AND jl.label_id IN ({placeholders});",
-            parameters.Append(("$batchId", batchId)).ToArray());
+            $"WHERE j.batch_id = @batchId AND jl.label_id IN ({placeholders});",
+            parameters.Append(("@batchId", batchId)).ToArray());
         return found > 0;
     }
 
@@ -307,31 +307,31 @@ public sealed class LabelStore
     public (PrintJobRecord Job, bool Reused) InsertJob(PrintJobRecord job)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         try
         {
             Sql.Execute(connection,
                 "INSERT INTO print_jobs (id, batch_id, kind, channel, status, quantity, " +
                 "requested_by_account_id, requested_by_name, requested_at_utc, export_filename, note, idempotency_key) " +
-                "VALUES ($id, $batchId, $kind, $channel, $status, $quantity, $accountId, $actor, $requested, " +
-                "$filename, $note, $key);",
-                ("$id", job.Id), ("$batchId", job.BatchId), ("$kind", job.Kind),
-                ("$channel", job.Channel), ("$status", job.Status), ("$quantity", job.Quantity),
-                ("$accountId", job.RequestedByAccountId), ("$actor", job.RequestedByName),
-                ("$requested", job.RequestedAtUtc), ("$filename", job.ExportFilename),
-                ("$note", job.Note), ("$key", job.IdempotencyKey));
+                "VALUES (@id, @batchId, @kind, @channel, @status, @quantity, @accountId, @actor, @requested, " +
+                "@filename, @note, @key);",
+                ("@id", job.Id), ("@batchId", job.BatchId), ("@kind", job.Kind),
+                ("@channel", job.Channel), ("@status", job.Status), ("@quantity", job.Quantity),
+                ("@accountId", job.RequestedByAccountId), ("@actor", job.RequestedByName),
+                ("@requested", job.RequestedAtUtc), ("@filename", job.ExportFilename),
+                ("@note", job.Note), ("@key", job.IdempotencyKey));
 
             foreach (var labelId in job.LabelIds)
             {
                 Sql.Execute(connection,
-                    "INSERT INTO print_job_labels (job_id, label_id, result) VALUES ($jobId, $labelId, 'PENDING');",
-                    ("$jobId", job.Id), ("$labelId", labelId));
+                    "INSERT INTO print_job_labels (job_id, label_id, result) VALUES (@jobId, @labelId, 'PENDING');",
+                    ("@jobId", job.Id), ("@labelId", labelId));
             }
 
             transaction.Commit();
             return (ReadJob(connection, job.Id) ?? job, false);
         }
-        catch (SqliteException exception) when (IsCollision(exception, "print_jobs.idempotency_key"))
+        catch (DbException exception) when (Sql.UniqueViolation(exception, "print_jobs_idempotency_key_key"))
         {
             SafeRollback(transaction);
             if (job.IdempotencyKey is null) throw;
@@ -356,23 +356,23 @@ public sealed class LabelStore
     {
         using var connection = _db.OpenConnection();
         return Sql.ReadOne(connection,
-            $"{JobSelect} WHERE idempotency_key = $key;", MapJob, ("$key", idempotencyKey));
+            $"{JobSelect} WHERE idempotency_key = @key;", MapJob, ("@key", idempotencyKey));
     }
 
     public (List<PrintJobRecord> Items, int Total) QueryJobs(
         string? batchId, string? status, string? fromUtc, string? toUtc, int page, int pageSize)
     {
         using var connection = _db.OpenConnection();
-        var where = "WHERE ($batchId IS NULL OR batch_id = $batchId) " +
-                    "AND ($status IS NULL OR status = $status) " +
-                    "AND ($from IS NULL OR requested_at_utc >= $from) " +
-                    "AND ($to IS NULL OR requested_at_utc < $to)";
-        var parameters = new (string, object?)[] { ("$batchId", batchId), ("$status", status), ("$from", fromUtc), ("$to", toUtc) };
+        var where = "WHERE (@batchId IS NULL OR batch_id = @batchId) " +
+                    "AND (@status IS NULL OR status = @status) " +
+                    "AND (@from IS NULL OR requested_at_utc >= @from) " +
+                    "AND (@to IS NULL OR requested_at_utc < @to)";
+        var parameters = new (string, object?)[] { ("@batchId", batchId), ("@status", status), ("@from", fromUtc), ("@to", toUtc) };
         var total = Sql.ScalarLong(connection, $"SELECT COUNT(1) FROM print_jobs {where};", parameters);
         var rows = Sql.ReadList(connection,
-            $"{JobSelect} {where} ORDER BY requested_at_utc DESC, id DESC LIMIT $limit OFFSET $offset;",
+            $"{JobSelect} {where} ORDER BY requested_at_utc DESC, id DESC LIMIT @limit OFFSET @offset;",
             MapJob,
-            parameters.Append(("$limit", pageSize)).Append(("$offset", (page - 1) * pageSize)).ToArray());
+            parameters.Append(("@limit", pageSize)).Append(("@offset", (page - 1) * pageSize)).ToArray());
 
         foreach (var row in rows) row.LabelIds = JobLabelIds(connection, row.Id);
         return (rows, (int)total);
@@ -384,17 +384,17 @@ public sealed class LabelStore
         return JobLabelIds(connection, jobId);
     }
 
-    private static List<string> JobLabelIds(SqliteConnection connection, string jobId) =>
+    private static List<string> JobLabelIds(DbConnection connection, string jobId) =>
         Sql.ReadList(connection,
-            "SELECT label_id FROM print_job_labels WHERE job_id = $jobId ORDER BY label_id;",
-            (reader) => Sql.Text(reader, "label_id"), ("$jobId", jobId));
+            "SELECT label_id FROM print_job_labels WHERE job_id = @jobId ORDER BY label_id;",
+            (reader) => Sql.Text(reader, "label_id"), ("@jobId", jobId));
 
     public List<NgLabelRecord> JobLabels(string jobId)
     {
         using var connection = _db.OpenConnection();
         return Sql.ReadList(connection,
-            $"{LabelSelect} WHERE id IN (SELECT label_id FROM print_job_labels WHERE job_id = $jobId) ORDER BY seq;",
-            MapLabel, ("$jobId", jobId));
+            $"{LabelSelect} WHERE id IN (SELECT label_id FROM print_job_labels WHERE job_id = @jobId) ORDER BY seq;",
+            MapLabel, ("@jobId", jobId));
     }
 
     /// <summary>
@@ -410,21 +410,21 @@ public sealed class LabelStore
         IReadOnlyDictionary<string, string> results)
     {
         using var connection = _db.OpenConnection();
-        using var transaction = connection.BeginTransaction();
+        using var transaction = Sql.BeginWrite(connection);
         try
         {
             Sql.Execute(connection,
-                "UPDATE print_jobs SET status = $status, confirmed_at_utc = $now, confirmed_count = $count, " +
-                "note = CASE WHEN $note = '' THEN note ELSE $note END WHERE id = $jobId;",
-                ("$status", status), ("$now", nowUtc), ("$count", confirmedCount),
-                ("$note", note), ("$jobId", jobId));
+                "UPDATE print_jobs SET status = @status, confirmed_at_utc = @now, confirmed_count = @count, " +
+                "note = CASE WHEN @note = '' THEN note ELSE @note END WHERE id = @jobId;",
+                ("@status", status), ("@now", nowUtc), ("@count", confirmedCount),
+                ("@note", note), ("@jobId", jobId));
 
             foreach (var (labelId, result) in results)
             {
                 Sql.Execute(connection,
-                    "UPDATE print_job_labels SET result = $result, reported_at_utc = $now " +
-                    "WHERE job_id = $jobId AND label_id = $labelId;",
-                    ("$result", result), ("$now", nowUtc), ("$jobId", jobId), ("$labelId", labelId));
+                    "UPDATE print_job_labels SET result = @result, reported_at_utc = @now " +
+                    "WHERE job_id = @jobId AND label_id = @labelId;",
+                    ("@result", result), ("@now", nowUtc), ("@jobId", jobId), ("@labelId", labelId));
             }
 
             if (status == PrintJobStatus.Confirmed)
@@ -433,12 +433,12 @@ public sealed class LabelStore
                     .Select(pair => pair.Key).ToArray();
                 if (printedIds.Length > 0)
                 {
-                    var placeholders = string.Join(", ", printedIds.Select((_, index) => $"$p{index}"));
+                    var placeholders = string.Join(", ", printedIds.Select((_, index) => $"@p{index}"));
                     Sql.Execute(connection,
-                        $"UPDATE ng_labels SET printed_count = printed_count + 1, last_printed_at_utc = $now " +
+                        $"UPDATE ng_labels SET printed_count = printed_count + 1, last_printed_at_utc = @now " +
                         $"WHERE id IN ({placeholders});",
-                        printedIds.Select((_, index) => (Name: $"$p{index}", Value: (object?)printedIds[index]))
-                            .Append(("$now", nowUtc)).ToArray());
+                        printedIds.Select((_, index) => (Name: $"@p{index}", Value: (object?)printedIds[index]))
+                            .Append(("@now", nowUtc)).ToArray());
                 }
             }
 
@@ -472,33 +472,33 @@ public sealed class LabelStore
     // Internal
     // -----------------------------------------------------------------------
 
-    private static long AllocateBlock(SqliteConnection connection, int quantity, string nowUtc)
+    private static long AllocateBlock(DbConnection connection, int quantity, string nowUtc)
     {
-        // UPDATE lebih dulu mengambil lock writer SQLite, sehingga permintaan paralel
+        // UPDATE lebih dulu mengambil lock transaksi tulis, sehingga permintaan paralel
         // tidak pernah memperoleh blok digit yang sama.
         Sql.Execute(connection,
-            "UPDATE label_sequences SET next_value = next_value + $quantity, updated_at_utc = $now WHERE name = $name;",
-            ("$quantity", quantity), ("$now", nowUtc), ("$name", NgLabelRules.Namespace));
+            "UPDATE label_sequences SET next_value = next_value + @quantity, updated_at_utc = @now WHERE name = @name;",
+            ("@quantity", quantity), ("@now", nowUtc), ("@name", NgLabelRules.Namespace));
         return Sql.ScalarLong(connection,
-            "SELECT next_value - $quantity FROM label_sequences WHERE name = $name;",
-            ("$quantity", quantity), ("$name", NgLabelRules.Namespace));
+            "SELECT next_value - @quantity FROM label_sequences WHERE name = @name;",
+            ("@quantity", quantity), ("@name", NgLabelRules.Namespace));
     }
 
     public static string BuildBatchId(long firstSeq) =>
         "LB-" + firstSeq.ToString("D6", CultureInfo.InvariantCulture);
 
-    private LabelBatchRecord? ReadBatch(SqliteConnection connection, string? batchId, string? idempotencyKey)
+    private LabelBatchRecord? ReadBatch(DbConnection connection, string? batchId, string? idempotencyKey)
     {
         var sql = batchId is not null
-            ? $"{BatchSelect} WHERE b.id = $batchId;"
-            : $"{BatchSelect} WHERE b.idempotency_key = $key;";
+            ? $"{BatchSelect} WHERE b.id = @batchId;"
+            : $"{BatchSelect} WHERE b.idempotency_key = @key;";
         return Sql.ReadOne(connection, sql, MapBatch,
-            ("$batchId", batchId), ("$key", idempotencyKey));
+            ("@batchId", batchId), ("@key", idempotencyKey));
     }
 
-    private PrintJobRecord? ReadJob(SqliteConnection connection, string jobId)
+    private PrintJobRecord? ReadJob(DbConnection connection, string jobId)
     {
-        var job = Sql.ReadOne(connection, $"{JobSelect} WHERE id = $id;", MapJob, ("$id", jobId));
+        var job = Sql.ReadOne(connection, $"{JobSelect} WHERE id = @id;", MapJob, ("@id", jobId));
         if (job is not null) job.LabelIds = JobLabelIds(connection, job.Id);
         return job;
     }
@@ -508,12 +508,12 @@ public sealed class LabelStore
         var clauses = new List<string>();
         if (!string.IsNullOrWhiteSpace(search))
         {
-            clauses.Add("(b.id LIKE $like ESCAPE '\\' OR b.note LIKE $like ESCAPE '\\' " +
-                        "OR b.created_by_name LIKE $like ESCAPE '\\')");
+            clauses.Add("(lower(b.id) LIKE lower(@like) ESCAPE '\\' OR lower(b.note) LIKE lower(@like) ESCAPE '\\' " +
+                        "OR lower(b.created_by_name) LIKE lower(@like) ESCAPE '\\')");
         }
 
-        clauses.Add("($from IS NULL OR b.created_at_utc >= $from)");
-        clauses.Add("($to IS NULL OR b.created_at_utc < $to)");
+        clauses.Add("(@from IS NULL OR b.created_at_utc >= @from)");
+        clauses.Add("(@to IS NULL OR b.created_at_utc < @to)");
         return "WHERE " + string.Join(" AND ", clauses);
     }
 
@@ -524,7 +524,7 @@ public sealed class LabelStore
         return $"%{escaped}%";
     }
 
-    private static LabelBatchRecord MapBatch(SqliteDataReader reader) => new()
+    private static LabelBatchRecord MapBatch(DbDataReader reader) => new()
     {
         Id = Sql.Text(reader, "id"),
         Namespace = Sql.Text(reader, "namespace"),
@@ -544,7 +544,7 @@ public sealed class LabelStore
         LastPrintedAtUtc = Sql.NullableText(reader, "last_printed_at_utc"),
     };
 
-    private static NgLabelRecord MapLabel(SqliteDataReader reader) => new()
+    private static NgLabelRecord MapLabel(DbDataReader reader) => new()
     {
         Id = Sql.Text(reader, "id"),
         Seq = Convert.ToInt64(reader.GetValue(reader.GetOrdinal("seq"))),
@@ -559,7 +559,7 @@ public sealed class LabelStore
         CreatedAtUtc = Sql.Text(reader, "created_at_utc"),
     };
 
-    private static PrintJobRecord MapJob(SqliteDataReader reader) => new()
+    private static PrintJobRecord MapJob(DbDataReader reader) => new()
     {
         Id = Sql.Text(reader, "id"),
         BatchId = Sql.Text(reader, "batch_id"),
@@ -579,14 +579,10 @@ public sealed class LabelStore
         IdempotencyKey = Sql.NullableText(reader, "idempotency_key"),
     };
 
-    private static bool IsIdempotencyCollision(SqliteException exception) =>
-        IsCollision(exception, "label_batches.idempotency_key");
+    private static bool IsIdempotencyCollision(DbException exception) =>
+        Sql.UniqueViolation(exception, "label_batches_idempotency_key_key");
 
-    private static bool IsCollision(SqliteException exception, string indexOrColumn) =>
-        exception.SqliteErrorCode == 19 &&
-        exception.Message.Contains(indexOrColumn, StringComparison.OrdinalIgnoreCase);
-
-    private static void SafeRollback(SqliteTransaction transaction)
+    private static void SafeRollback(DbTransaction transaction)
     {
         try
         {
@@ -594,9 +590,9 @@ public sealed class LabelStore
         }
         catch (InvalidOperationException)
         {
-            // Transaksi sudah diselesaikan (auto-rollback SQLite); tidak ada yang perlu dibatalkan.
+            // Transaksi sudah diselesaikan (auto-rollback); tidak ada yang perlu dibatalkan.
         }
-        catch (SqliteException)
+        catch (DbException)
         {
             // Koneksi sudah ditutup/di-dispose; rollback tidak dapat lagi dilakukan.
         }

@@ -1357,6 +1357,10 @@ a.link:hover {
   margin-bottom: 18px;
 }
 
+@media screen {
+  .report-preview-closed { display: none; }
+}
+
 .report-paper h2 {
   margin: 0;
   font-size: 18px;

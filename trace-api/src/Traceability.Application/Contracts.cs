@@ -355,10 +355,11 @@ public interface ITraceQueryService
 {
     TraceRecordListResponse ListRecords(RecordQuery query, OperatorContext context);
     TraceDetailResponse? GetTraceDetail(string identifier, OperatorContext context);
-    DailySummaryResponse GetDailySummary(OperatorContext context);
+    DailySummaryResponse GetDailySummary(OperatorContext context, string? date = null);
     HomeStats GetHomeStats(OperatorContext context);
     HealthStatus GetHealth();
     CsvExport BuildExport(RecordQuery query, IReadOnlyCollection<string> columns, OperatorContext context);
+    byte[] BuildExcel(RecordQuery query, IReadOnlyCollection<string> columns);
 }
 
 public interface IConfigService

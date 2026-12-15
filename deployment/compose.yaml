@@ -4,6 +4,24 @@ name: lelco-traceability
 # Port publik hanya lewat nginx (8080). trace-api & trace-web tetap di network internal.
 
 services:
+  # PostgreSQL 17 hanya di jaringan internal; data di volume trace-postgres.
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: traceability
+      POSTGRES_USER: traceability
+      POSTGRES_PASSWORD: ${TRACE_POSTGRES_PASSWORD:?Isi TRACE_POSTGRES_PASSWORD di .env}
+    volumes:
+      - trace-postgres:/var/lib/postgresql/data
+    networks:
+      - trace-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "traceability", "-d", "traceability"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   trace-api:
     build:
       context: ../trace-api
@@ -11,9 +29,8 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       URLS: http://0.0.0.0:8080
       Trace__InternalApiKey: ${TRACE_INTERNAL_API_KEY:-}
-      # Fondasi Fase 1 — basis data persisten, login wajib, masa berlaku sesi.
-      Trace__Db__Provider: sqlite
-      Trace__Db__Path: ${TRACE_DB_PATH:-data/traceability.db}
+      # Fondasi Fase 1 — basis data PostgreSQL, login wajib, masa berlaku sesi.
+      Trace__Db__ConnectionString: "Host=postgres;Database=traceability;Username=traceability;Password=${TRACE_POSTGRES_PASSWORD}"
       Trace__Auth__Enforced: ${TRACE_AUTH_ENFORCED:-true}
       Trace__Session__LifetimeHours: ${TRACE_SESSION_LIFETIME_HOURS:-12}
       # Admin awal dibuat hanya bila tabel akun masih kosong; kredensial bawaan
@@ -30,9 +47,10 @@ services:
       Trace__Ng__MaxAttempts: ${TRACE_NG_MAX_ATTEMPTS:-3}
       Trace__Ng__SerialPattern: ${TRACE_NG_SERIAL_PATTERN:-}
       Trace__UsbPrint__Enabled: ${TRACE_USB_PRINT_ENABLED:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
-      # Berkas basis data: master, akun, sesi, WO, batch/label/job cetak.
-      - trace-data:/app/data
       # Catatan penerbitan label sengaja berada di volume terpisah: backup DB yang
       # tertinggal masih bisa direkonsiliasi selama volume ini tidak ikut dipulihkan.
       - trace-label-ledger:/var/lib/trace-labels
@@ -70,5 +88,5 @@ networks:
     driver: bridge
 
 volumes:
-  trace-data:
+  trace-postgres:
   trace-label-ledger:

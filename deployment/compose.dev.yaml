@@ -1,6 +1,23 @@
 name: lelco-traceability-dev
 
 services:
+  # PostgreSQL dev. Port dibuka ke 127.0.0.1:15432 agar bisa dibuka pgAdmin/DBeaver.
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: traceability
+      POSTGRES_USER: traceability
+      POSTGRES_PASSWORD: ${TRACE_DEV_POSTGRES_PASSWORD:-devpass}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - dev-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "traceability", "-d", "traceability"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   trace-api:
     image: mcr.microsoft.com/dotnet/sdk:8.0
     working_dir: /workspace
@@ -11,7 +28,7 @@ services:
       DOTNET_USE_POLLING_FILE_WATCHER: "1"
       UseArtifactsOutput: "true"
       ArtifactsPath: /artifacts
-      Trace__Db__Path: /data/traceability.db
+      Trace__Db__ConnectionString: "Host=postgres;Database=traceability;Username=traceability;Password=${TRACE_DEV_POSTGRES_PASSWORD:-devpass}"
       Trace__Labels__LedgerPath: /labels/issuance.log
       Trace__BootstrapAdmin__Email: ${TRACE_DEV_BOOTSTRAP_EMAIL:-dev-admin@example.test}
       Trace__BootstrapAdmin__Password: ${TRACE_DEV_BOOTSTRAP_PASSWORD:-}
@@ -20,8 +37,10 @@ services:
       - ../trace-api:/workspace
       - api-artifacts:/artifacts
       - nuget:/root/.nuget/packages
-      - dev-data:/data
       - dev-labels:/labels
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   trace-web:
     image: node:22-alpine
@@ -42,7 +61,7 @@ services:
 volumes:
   api-artifacts:
   nuget:
-  dev-data:
+  dev-postgres:
   dev-labels:
   web-modules:
   web-cache:

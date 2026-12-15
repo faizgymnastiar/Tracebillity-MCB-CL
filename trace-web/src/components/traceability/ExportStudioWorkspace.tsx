@@ -16,6 +16,7 @@ import { EmptyState, PageHeader, Panel, StatusBadge } from '@/components/ui/Shar
 
 interface ExportStudioWorkspaceProps {
   initialData: TraceRecordListResponse;
+  initialDate: string;
   initialSummary: DailySummaryResponse;
   title: string;
   companyName: string;
@@ -40,6 +41,7 @@ function cellText(record: TraceabilityRecord, key: string): string {
 
 export function ExportStudioWorkspace({
   initialData,
+  initialDate,
   initialSummary,
   title,
   companyName,
@@ -47,12 +49,14 @@ export function ExportStudioWorkspace({
 }: ExportStudioWorkspaceProps) {
   const [data, setData] = useState(initialData);
   const [summary, setSummary] = useState(initialSummary);
-  const [date, setDate] = useState(initialData.items[0]?.isoDate ?? '');
+  const [date, setDate] = useState(initialDate);
   const [status, setStatus] = useState<TraceStatusFilter>('ALL');
+  const [applied, setApplied] = useState<{ date: string; status: TraceStatusFilter }>({ date: initialDate, status: 'ALL' });
   const [columns, setColumns] = useState<string[]>(ALL_EXPORT_COLUMNS.filter((column) => column.defaultOn).map((column) => column.key));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [printedAt, setPrintedAt] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     setPrintedAt(getFullTimestamp());
@@ -77,10 +81,13 @@ export function ExportStudioWorkspace({
         });
         const [recordsResponse, summaryResponse] = await Promise.all([
           fetch(`/api/v1/traceability/records?${query.toString()}`, { cache: 'no-store' }),
-          fetch('/api/v1/traceability/daily-summary', { cache: 'no-store' }),
+          fetch(`/api/v1/traceability/daily-summary?${new URLSearchParams({ date: next.date })}`, { cache: 'no-store' }),
         ]);
-        setData((await recordsResponse.json()) as TraceRecordListResponse);
-        setSummary((await summaryResponse.json()) as DailySummaryResponse);
+        if (!recordsResponse.ok || !summaryResponse.ok) throw new Error('Laporan gagal dimuat');
+        const [records, daily] = await Promise.all([recordsResponse.json(), summaryResponse.json()]);
+        setData(records as TraceRecordListResponse);
+        setSummary(daily as DailySummaryResponse);
+        setApplied(next);
       } catch {
         setError('Data laporan gagal dimuat. Periksa koneksi API lalu ulangi.');
       } finally {
@@ -100,25 +107,24 @@ export function ExportStudioWorkspace({
 
   const exportHref = `/api/v1/traceability/export?${new URLSearchParams({
     search: '',
-    date,
-    status,
+    date: applied.date,
+    status: applied.status,
     columns: activeColumns.map((column) => column.key).join(','),
   }).toString()}`;
 
-  const totals = useMemo(() => {
-    const total = data.items.length;
-    const directOk = data.items.filter((record) => record.category === 'OK').length;
-    const afterRework = data.items.filter((record) => record.category === 'REWORK').length;
-    const ng = data.items.filter((record) => record.category === 'NG').length;
-    return { total, directOk, afterRework, ng };
-  }, [data.items]);
+  const totals = {
+    total: data.total,
+    directOk: applied.status === 'ALL' || applied.status === 'OK' ? data.counts.ok : 0,
+    afterRework: applied.status === 'ALL' || applied.status === 'REWORK' ? data.counts.rework : 0,
+    ng: applied.status === 'ALL' || applied.status === 'NG' ? data.counts.ng : 0,
+  };
 
   return (
     <>
       <PageHeader
         eyebrow="TRACEABILITY • EXPORT STUDIO"
         title={title}
-        description={`Laporan siap cetak dan ekspor CSV untuk ${formatNumber(data.total)} baris traceability.`}
+        description={`Pratinjau dan unduh laporan untuk ${formatNumber(data.total)} baris traceability.`}
         actions={
           <div className="panel-actions no-print">
             <StatusBadge tone="neutral">{activeColumns.length} kolom aktif</StatusBadge>
@@ -147,6 +153,11 @@ export function ExportStudioWorkspace({
             Terapkan filter
           </button>
           <div className="report-actions">
+            <button type="button" aria-expanded={previewOpen} aria-controls="daily-report-preview"
+              onClick={() => setPreviewOpen((open) => !open)}>
+              {previewOpen ? 'Tutup pratinjau' : 'Pratinjau laporan'}
+            </button>
+            <a href={`${exportHref}&format=xlsx`}>Unduh Excel</a>
             <a href={exportHref}>Unduh CSV</a>
             <button type="button" onClick={() => window.print()}>Cetak laporan</button>
           </div>
@@ -154,13 +165,13 @@ export function ExportStudioWorkspace({
         {error ? <p className="helper" style={{ color: '#a30f2d', marginTop: 8 }}>{error}</p> : null}
       </section>
 
-      <div className="report-paper">
+      <div id="daily-report-preview" className={cn('report-paper', !previewOpen && 'report-preview-closed')}>
         <div className="report-head">
           <div>
             <div className="eyebrow">{companyName}</div>
             <h2>{title}</h2>
             <p className="helper" style={{ margin: '6px 0 0' }}>
-              Periode {date ? formatDateDisplay(date) : 'semua tanggal'} • Status {status} • Total{' '}
+              Periode {applied.date ? formatDateDisplay(applied.date) : 'semua tanggal'} • {STATUS_OPTIONS.find((option) => option.value === applied.status)?.label} • Total{' '}
               {formatNumber(data.total)} baris
             </p>
           </div>
@@ -194,11 +205,12 @@ export function ExportStudioWorkspace({
           <div className="kpi">
             <span className="label">NG</span>
             <strong style={{ color: '#a30f2d' }}>{formatNumber(totals.ng)}</strong>
-            <p className="meta">Karantina / scrap</p>
+            <p className="meta">Kejadian NG tercatat</p>
           </div>
         </div>
 
-        <h3 id="report-summary-heading">Rekap harian</h3>
+        <h3 id="report-summary-heading">Rekap harian (semua status)</h3>
+        {summary.items.length === 0 && <p className="helper">Belum ada scan atau penutupan box pada periode ini.</p>}
         <div className="report-table-scroll" role="region" tabIndex={0} aria-labelledby="report-summary-heading">
         <table className="report-summary-table">
           <thead>
@@ -211,7 +223,7 @@ export function ExportStudioWorkspace({
               <th style={{ textAlign: 'right' }}>NG</th>
               <th style={{ textAlign: 'right' }}>Inner</th>
               <th style={{ textAlign: 'right' }}>Outer</th>
-              <th style={{ textAlign: 'right' }}>FPY</th>
+              <th style={{ textAlign: 'right' }}>Porsi Direct OK</th>
             </tr>
           </thead>
           <tbody>
@@ -261,9 +273,9 @@ export function ExportStudioWorkspace({
           </table>
           </div>
         )}
-        {data.items.length > PREVIEW_LIMIT ? (
+        {data.total > PREVIEW_LIMIT ? (
           <p className="helper" style={{ marginTop: 10 }}>
-            Pratinjau dibatasi {PREVIEW_LIMIT} baris. Unduh CSV untuk mendapatkan seluruh {formatNumber(data.total)} baris.
+            Pratinjau dibatasi {PREVIEW_LIMIT} baris. Unduh Excel atau CSV untuk mendapatkan seluruh {formatNumber(data.total)} baris.
           </p>
         ) : null}
       </div>
@@ -300,8 +312,7 @@ export function ExportStudioWorkspace({
           })}
         </div>
         <p className="helper" style={{ marginTop: 12, marginBottom: 0 }}>
-          Kolom terpilih ikut terkirim ke endpoint <code>/api/v1/traceability/export</code> dan ekspor memakai pemisah koma
-          dengan BOM UTF-8 agar aman dibuka di Excel.
+          Pilihan kolom berlaku untuk pratinjau dan detail unduhan.
         </p>
       </Panel>
 

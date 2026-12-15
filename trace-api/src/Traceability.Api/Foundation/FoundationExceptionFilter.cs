@@ -36,11 +36,11 @@ public sealed class FoundationExceptionFilter : IExceptionFilter
             return;
         }
 
-        if (context.Exception is Microsoft.Data.Sqlite.SqliteException sqlite)
+        if (context.Exception is Npgsql.PostgresException postgres)
         {
             context.Result = new ObjectResult(new
             {
-                error = "Database fondasi menolak operasi: " + sqlite.Message,
+                error = "Database fondasi menolak operasi: " + postgres.MessageText,
                 code = "DB_ERROR",
             })
             {

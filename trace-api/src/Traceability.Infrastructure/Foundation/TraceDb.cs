@@ -1,17 +1,16 @@
 using System.Reflection;
 using System.Text;
-using Microsoft.Data.Sqlite;
+using System.Data.Common;
+using Npgsql;
+using Traceability.Domain;
 
 namespace Traceability.Infrastructure.Foundation;
 
 /// <summary>Konfigurasi database fondasi — seluruhnya dapat diset lewat environment.</summary>
 public sealed class TraceDbOptions
 {
-    /// <summary>Satu-satunya provider yang didukung Fase 1; validasi menolak nilai lain.</summary>
-    public string Provider { get; set; } = "sqlite";
-
-    /// <summary>Path file DB (relatif terhadap content root bila tidak absolut).</summary>
-    public string Path { get; set; } = "data/traceability.db";
+    /// <summary>Connection string PostgreSQL (Npgsql). Wajib diisi.</summary>
+    public string? ConnectionString { get; set; }
 
     /// <summary>Bila true, semua endpoint operasi mewajibkan sesi login + izin.</summary>
     public bool AuthEnforced { get; set; } = true;
@@ -27,91 +26,65 @@ public sealed class TraceDbOptions
     public int NgMaxAttempts { get; set; } = 3;
 
     /// <summary>
-    /// Lokasi catatan penerbitan label (ledger). Default: berkas di samping DB, sehingga
-    /// backup DB yang tertinggal tetap dapat direkonsiliasi terhadap ledger yang lebih baru.
+    /// Lokasi catatan penerbitan label (ledger), di luar database, sehingga backup DB
+    /// yang tertinggal tetap dapat direkonsiliasi terhadap ledger yang lebih baru.
     /// </summary>
     public string? LabelLedgerPath { get; set; }
-
-    public string ResolvedPath(string contentRoot)
-    {
-        var raw = string.IsNullOrWhiteSpace(Path) ? "data/traceability.db" : Path.Trim();
-        if (System.IO.Path.IsPathRooted(raw)) return raw;
-        return System.IO.Path.GetFullPath(System.IO.Path.Combine(contentRoot, raw.Replace('/', System.IO.Path.DirectorySeparatorChar)));
-    }
 
     /// <summary>Path ledger penerbitan label, relatif terhadap content root bila tidak absolut.</summary>
     public string ResolvedLedgerPath(string contentRoot)
     {
-        if (!string.IsNullOrWhiteSpace(LabelLedgerPath))
-        {
-            var raw = LabelLedgerPath.Trim();
-            return System.IO.Path.IsPathRooted(raw)
-                ? raw
-                : System.IO.Path.GetFullPath(System.IO.Path.Combine(contentRoot,
-                    raw.Replace('/', System.IO.Path.DirectorySeparatorChar)));
-        }
-
-        var directory = System.IO.Path.GetDirectoryName(ResolvedPath(contentRoot)) ?? contentRoot;
-        return System.IO.Path.Combine(directory, "label-issuance.log");
+        var raw = string.IsNullOrWhiteSpace(LabelLedgerPath) ? "data/label-issuance.log" : LabelLedgerPath.Trim();
+        return System.IO.Path.IsPathRooted(raw)
+            ? raw
+            : System.IO.Path.GetFullPath(System.IO.Path.Combine(contentRoot,
+                raw.Replace('/', System.IO.Path.DirectorySeparatorChar)));
     }
 }
 
-/// <summary>
-/// Titik tunggal akses ke database relasional fondasi. Untuk pindah ke
-/// PostgreSQL/MySQL, ganti pembuatan koneksi di sini — service tidak berubah.
-/// </summary>
-public sealed class TraceDb
+/// <summary>Titik tunggal akses ke database PostgreSQL fondasi.</summary>
+public sealed class TraceDb : IDisposable
 {
     private readonly TraceDbOptions _options;
-    private readonly string _databasePath;
+    private readonly string _description;
+    private readonly NpgsqlDataSource _postgres;
 
     public TraceDb(TraceDbOptions options, string contentRoot)
     {
-        if (!string.Equals(options.Provider, "sqlite", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new NotSupportedException(
-                $"Provider database \"{options.Provider}\" belum didukung; Fase 1 memakai sqlite.");
-        }
-
         _options = options;
-        _databasePath = options.ResolvedPath(contentRoot);
-        var directory = System.IO.Path.GetDirectoryName(_databasePath);
-        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        if (string.IsNullOrWhiteSpace(options.ConnectionString))
+            throw new InvalidOperationException("Trace:Db:ConnectionString wajib diisi (PostgreSQL).");
+        var builder = new NpgsqlConnectionStringBuilder(options.ConnectionString);
+        _description = $"postgresql://{builder.Host}:{builder.Port}/{builder.Database}";
+        _postgres = NpgsqlDataSource.Create(options.ConnectionString);
     }
 
     public TraceDbOptions Options => _options;
-    public string DatabasePath => _databasePath;
 
-    public SqliteConnection OpenConnection()
-    {
-        var settings = new SqliteConnectionStringBuilder
-        {
-            DataSource = _databasePath,
-            DefaultTimeout = 5,
-            ForeignKeys = true,
-        };
-        var connection = new SqliteConnection(settings.ConnectionString);
-        connection.Open();
-        return connection;
-    }
+    /// <summary>Lokasi database tanpa kredensial (untuk log/diagnosis).</summary>
+    public string DatabasePath => _description;
+
+    public DbConnection OpenConnection() => _postgres.OpenConnection();
+
+    public void Dispose() => _postgres.Dispose();
 
     /// <summary>Jalankan migrasi terversi. Aman dipanggil berulang (idempoten).</summary>
     public IReadOnlyList<string> Initialize()
     {
         using var connection = OpenConnection();
-        using (var pragma = connection.CreateCommand())
-        {
-            pragma.CommandText = "PRAGMA journal_mode=WAL;";
-            pragma.ExecuteNonQuery();
-        }
 
-        using (var ensure = connection.CreateCommand())
+        using (var transaction = Sql.BeginWrite(connection))
         {
-            ensure.CommandText =
-                "CREATE TABLE IF NOT EXISTS schema_versions (" +
-                " version TEXT PRIMARY KEY," +
-                " applied_at_utc TEXT NOT NULL);";
-            ensure.ExecuteNonQuery();
+            Sql.Execute(connection, """
+                CREATE TABLE IF NOT EXISTS schema_versions (version TEXT PRIMARY KEY, applied_at_utc TEXT NOT NULL);
+                """);
+            Sql.Execute(connection, """
+                CREATE OR REPLACE FUNCTION trace_wib_day(value text) RETURNS text
+                LANGUAGE sql STABLE STRICT AS $$
+                    SELECT to_char(value::timestamptz AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD')
+                $$;
+                """);
+            transaction.Commit();
         }
 
         return MigrationRunner.ApplyAll(connection);
@@ -127,16 +100,16 @@ internal static class MigrationRunner
 {
     private const string ResourceFolder = "Migrations";
 
-    public static IReadOnlyList<string> ApplyAll(SqliteConnection connection)
+    public static IReadOnlyList<string> ApplyAll(DbConnection connection)
     {
         var applied = new List<string>();
         var scripts = DiscoverScripts();
 
         foreach (var (version, sql) in scripts)
         {
-            if (IsApplied(connection, version)) continue;
-
-            using var transaction = connection.BeginTransaction();
+            using var transaction = Sql.BeginWrite(connection);
+            if (Sql.ScalarLong(connection, "SELECT COUNT(*) FROM schema_versions WHERE version = @version;",
+                    ("@version", version)) > 0) continue;
             using (var run = connection.CreateCommand())
             {
                 run.Transaction = transaction;
@@ -148,9 +121,8 @@ internal static class MigrationRunner
             {
                 log.Transaction = transaction;
                 log.CommandText =
-                    "INSERT INTO schema_versions (version, applied_at_utc) VALUES ($version, $appliedAt);";
-                log.Parameters.AddWithValue("$version", version);
-                log.Parameters.AddWithValue("$appliedAt", DateTimeOffset.UtcNow.ToString("O"));
+                    "INSERT INTO schema_versions (version, applied_at_utc) VALUES (@version, @appliedAt);";
+                Sql.Bind(log, ("@version", version), ("@appliedAt", DateTimeOffset.UtcNow.ToString("O")));
                 log.ExecuteNonQuery();
             }
 
@@ -159,14 +131,6 @@ internal static class MigrationRunner
         }
 
         return applied;
-    }
-
-    private static bool IsApplied(SqliteConnection connection, string version)
-    {
-        using var check = connection.CreateCommand();
-        check.CommandText = "SELECT COUNT(1) FROM schema_versions WHERE version = $version;";
-        check.Parameters.AddWithValue("$version", version);
-        return Convert.ToInt64(check.ExecuteScalar()) > 0;
     }
 
     private static IEnumerable<(string Version, string Sql)> DiscoverScripts()

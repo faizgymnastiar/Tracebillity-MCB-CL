@@ -3,7 +3,7 @@ namespace Traceability.Application;
 // ---------------------------------------------------------------------------
 // Fase 2 — stok label QR internal NG, batch, job cetak, dan sequence penerbitan.
 // Kontrak ini dipakai UI "Generate ID", ekspor CSV NiceLabel, dan Fase 3
-// (pengikatan label ke unit) tanpa melihat implementasi SQLite.
+// (pengikatan label ke unit) tanpa melihat implementasi database.
 // ---------------------------------------------------------------------------
 
 /// <summary>Halaman berisi data + metadata pagination (SSOT §8: pagination wajib).</summary>

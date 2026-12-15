@@ -178,8 +178,8 @@ export function getScanState(context?: OperatorContext | null): Promise<ScanSnap
   return getJson<ScanSnapshot>('/api/v1/traceability/scan-state', { context });
 }
 
-export function getDailySummary(context?: OperatorContext | null): Promise<DailySummaryResponse> {
-  return getJson<DailySummaryResponse>('/api/v1/traceability/daily-summary', { context });
+export function getDailySummary(context?: OperatorContext | null, date?: string): Promise<DailySummaryResponse> {
+  return getJson<DailySummaryResponse>('/api/v1/traceability/daily-summary', { context, query: { date } });
 }
 
 export function getHomeStats(context?: OperatorContext | null): Promise<HomeStats> {
