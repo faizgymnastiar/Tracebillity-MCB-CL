@@ -3,6 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import { callTraceApi } from '@/server/trace-backend';
 import { getTraceSession } from '@/server/session';
 import { BOX_LABEL_TEMPLATES, boxTemplateImage, poleOfPayload, rowWidth, stickerSize } from '@/lib/boxLabelTemplates';
+import { BoxPrintCalibration } from './BoxPrintCalibration';
 import { PrintLabelButton } from './PrintLabelButton';
 import type { LabelBatchDetail, NgLabelInfo } from '@/types';
 
@@ -99,10 +100,11 @@ export default async function LabelPreviewPage({
           {printMode && <>
             <p>
               Di dialog cetak: printer ARGOX → More settings → Paper size <b>{paperName}</b>
-              {' '}({pageWidth} × {sticker.height} mm), Margins None, Scale Default/100%, matikan Headers and footers.
+              {' '}({pageWidth} × {sticker.height} mm), Margins <b>None</b>, Scale <b>Custom 100</b> (bukan Default/Fit), matikan Headers and footers.
               {' '}Bila ukuran itu belum ada, buat dulu stoknya di Printing Preferences driver ARGOX.
             </p>
             {printLabels.length > 0 && missingPole.length === 0 && <PrintLabelButton expectedCount={printLabels.length} />}
+            <BoxPrintCalibration namespace={namespace} />
           </>}
         </header>
         <div className="box-label-list">
@@ -110,7 +112,11 @@ export default async function LabelPreviewPage({
             <div
               key={row[0].id}
               className="box-label-row"
-              style={{ width: `${pageWidth}mm`, height: `${sticker.height}mm`, gap: `${box.columnGap}mm` }}
+              style={{
+                width: `${pageWidth}mm`,
+                height: `${sticker.height}mm`,
+                gap: `calc(${box.columnGap}mm + var(--box-gap-adjust, 0mm))`,
+              }}
             >
               {row.map((item) => {
                 const pole = poleOfPayload(item.payload);
@@ -121,20 +127,26 @@ export default async function LabelPreviewPage({
                     style={{ width: `${sticker.width}mm`, height: `${sticker.height}mm` }}
                     title={item.payload}
                   >
-                    <div className="box-label-design" style={designStyle}>
-                      {pole && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img className="box-label-template" src={boxTemplateImage(namespace, pole)} alt={`Template ${namespace} ${pole}`} />
-                      )}
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        className="label-qr box-label-qr"
-                        src={qrSrc(item)}
-                        alt={`QR ${item.payload}`}
-                        style={{
-                          left: `${box.qrLeft}mm`, top: `${box.qrTop}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
-                        }}
-                      />
+                    <div className="box-label-fit">
+                      <div className="box-label-design" style={designStyle}>
+                        {pole && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            className="box-label-template"
+                            src={boxTemplateImage(namespace, pole)}
+                            alt={`Template ${namespace} ${pole}`}
+                          />
+                        )}
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          className="label-qr box-label-qr"
+                          src={qrSrc(item)}
+                          alt={`QR ${item.payload}`}
+                          style={{
+                            left: `${box.qrLeft}mm`, top: `${box.qrTop}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
+                          }}
+                        />
+                      </div>
                     </div>
                     {!printMode && <figcaption>{item.payload}</figcaption>}
                   </figure>

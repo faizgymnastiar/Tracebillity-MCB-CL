@@ -2520,7 +2520,12 @@ button.label-ns-card.active {
 
 /* Stiker box INNER/OUTER: template BOSS + QR di kotak kosong (lihat lib/boxLabelTemplates.ts). */
 .box-label-list { display: flex; flex-direction: column; gap: 28px; padding-top: 12px; }
-.box-label-row { display: flex; flex: none; }
+.box-label-row { display: flex; flex: none; box-sizing: border-box; padding-left: var(--box-offset-x, 0mm); }
+.box-label-row > .box-label { top: var(--box-offset-y, 0mm); }
+.box-label-fit { position: absolute; inset: 0; transform: scale(var(--box-scale, 1)); transform-origin: 50% 50%; }
+.box-calibration { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 12px; }
+.box-calibration-field { display: grid; gap: 4px; font-size: 13px; }
+.box-calibration-field input { width: 80px; }
 .box-label { position: relative; margin: 0; background: white; box-shadow: 0 0 0 1px #cbd5e1; flex: none; }
 .box-label-design { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .box-label-template { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
@@ -2533,7 +2538,7 @@ button.label-ns-card.active {
   .box-label-print header { display: none; }
   .box-label-print .box-label-list { display: block; padding: 0; }
   .box-label-print .box-label { box-shadow: none; overflow: hidden; }
-  .box-label-print .box-label-row { margin: 0; break-inside: avoid; }
+  .box-label-print .box-label-row { margin: 0; break-inside: avoid; overflow: hidden; }
   .box-label-print .box-label-row:not(:last-child) { break-after: page; }
 }
 

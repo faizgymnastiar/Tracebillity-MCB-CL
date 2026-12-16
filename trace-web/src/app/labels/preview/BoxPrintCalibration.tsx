@@ -1,0 +1,73 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+
+interface Calibration {
+  /** Geser seluruh baris ke kanan (+) / kiri (-), mm. */
+  offsetX: number;
+  /** Geser seluruh baris ke bawah (+) / atas (-), mm. */
+  offsetY: number;
+  /** Tambahan jarak antar kolom, mm (bisa negatif). */
+  gapAdjust: number;
+  /** Skala desain di dalam stiker, persen. */
+  scale: number;
+}
+
+const DEFAULTS: Calibration = { offsetX: 0, offsetY: 0, gapAdjust: 0, scale: 100 };
+
+function apply(calibration: Calibration): void {
+  const root = document.documentElement.style;
+  root.setProperty('--box-offset-x', `${calibration.offsetX}mm`);
+  root.setProperty('--box-offset-y', `${calibration.offsetY}mm`);
+  root.setProperty('--box-gap-adjust', `${calibration.gapAdjust}mm`);
+  root.setProperty('--box-scale', String(calibration.scale / 100));
+}
+
+/** Kalibrasi posisi cetak stiker box di browser; disimpan per jenis label di browser ini. */
+export function BoxPrintCalibration({ namespace }: { namespace: string }) {
+  const storageKey = `trace.boxPrintCalibration.${namespace}`;
+  const [value, setValue] = useState<Calibration>(DEFAULTS);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(storageKey);
+      if (saved) setValue({ ...DEFAULTS, ...(JSON.parse(saved) as Partial<Calibration>) });
+    } catch {
+      // Nilai tersimpan rusak: pakai bawaan.
+    }
+  }, [storageKey]);
+
+  useEffect(() => {
+    apply(value);
+    window.localStorage.setItem(storageKey, JSON.stringify(value));
+  }, [storageKey, value]);
+
+  const field = (key: keyof Calibration, label: string, step: number, unit: string) => (
+    <label className="box-calibration-field">
+      {label}
+      <span>
+        <input
+          type="number"
+          step={step}
+          value={value[key]}
+          onChange={(event) => {
+            const parsed = Number.parseFloat(event.target.value);
+            setValue((current) => ({ ...current, [key]: Number.isFinite(parsed) ? parsed : 0 }));
+          }}
+        />
+        {unit}
+      </span>
+    </label>
+  );
+
+  return (
+    <fieldset className="box-calibration">
+      <legend>Kalibrasi cetak {namespace} (tersimpan di browser ini)</legend>
+      {field('offsetX', 'Geser kanan (+) / kiri (−)', 0.5, 'mm')}
+      {field('offsetY', 'Geser bawah (+) / atas (−)', 0.5, 'mm')}
+      {field('gapAdjust', 'Tambah jarak antar kolom', 0.5, 'mm')}
+      {field('scale', 'Skala desain', 1, '%')}
+      <button type="button" onClick={() => setValue(DEFAULTS)}>Reset</button>
+    </fieldset>
+  );
+}
