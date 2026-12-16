@@ -30,7 +30,8 @@ function apply(calibration: Calibration): void {
 
 /** Kalibrasi posisi cetak stiker box di browser; disimpan per jenis label di browser ini. */
 export function BoxPrintCalibration({ namespace }: { namespace: string }) {
-  const storageKey = `trace.boxPrintCalibration.${namespace}`;
+  // v2: buang nilai lama dari percobaan "lebar kertas driver" (geser +20 mm).
+  const storageKey = `trace.boxPrintCalibration.v2.${namespace}`;
   const defaults = defaultsFor(namespace);
   const [value, setValue] = useState<Calibration>(defaults);
 
