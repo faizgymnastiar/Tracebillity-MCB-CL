@@ -2,11 +2,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Traceability.Application;
 using Traceability.Domain;
+using Traceability.Infrastructure.Foundation;
 
 namespace Traceability.Infrastructure;
 
 public sealed class ConfigService : IConfigService
 {
+    private const string SettingsKey = "public_config";
     public static readonly string[] MasterKeys =
     {
         "skus", "materials", "operators", "lines", "shifts", "destinations", "reworks",
@@ -30,10 +32,51 @@ public sealed class ConfigService : IConfigService
     };
 
     private readonly ITraceStore _store;
+    private readonly TraceDb _db;
 
-    public ConfigService(ITraceStore store)
+    public ConfigService(ITraceStore store, TraceDb db)
     {
         _store = store;
+        _db = db;
+    }
+
+    public void LoadPersistedConfig(string? fallbackSerialPattern)
+    {
+        string? json;
+        using (var connection = _db.OpenConnection())
+        {
+            json = Sql.ScalarText(connection,
+                "SELECT payload_json FROM app_settings WHERE key = @key;",
+                ("@key", SettingsKey));
+        }
+
+        lock (_store.Gate)
+        {
+            var state = _store.State;
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                try
+                {
+                    var loaded = JsonSerializer.Deserialize<AppConfig>(json, PatchOptions);
+                    if (loaded is not null)
+                    {
+                        loaded.AdminPin = state.Config.AdminPin;
+                        if (loaded.InnerCap <= 0) loaded.InnerCap = DefaultConfig.Create().InnerCap;
+                        if (loaded.OuterCap <= 0) loaded.OuterCap = DefaultConfig.Create().OuterCap;
+                        state.Config = loaded;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Abaikan JSON lama yang rusak dan pakai default.
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(state.Config.SnPattern) && !string.IsNullOrWhiteSpace(fallbackSerialPattern))
+            {
+                state.Config.SnPattern = fallbackSerialPattern.Trim();
+            }
+        }
     }
 
     public AppConfig GetConfig()
@@ -70,8 +113,11 @@ public sealed class ConfigService : IConfigService
             {
                 var next = current.Deserialize<AppConfig>(PatchOptions);
                 if (next is null) return ToPublic(state.Config);
+                if (next.InnerCap <= 0) next.InnerCap = 1;
+                if (next.OuterCap <= 0) next.OuterCap = 1;
                 next.AdminPin = state.Config.AdminPin;
                 state.Config = next;
+                PersistPublicConfig(ToPublic(state.Config));
             }
             catch (JsonException)
             {
@@ -89,6 +135,7 @@ public sealed class ConfigService : IConfigService
         {
             var state = _store.State;
             state.Config = DefaultConfig.Create();
+            PersistPublicConfig(ToPublic(state.Config));
             state.LastSyncAt = TraceHelpers.NowIso();
             return ToPublic(state.Config);
         }
@@ -118,6 +165,7 @@ public sealed class ConfigService : IConfigService
             {
                 var exists = target.Any(item => string.Equals(item, value, StringComparison.OrdinalIgnoreCase));
                 if (!exists) target.Add(value);
+                PersistPublicConfig(ToPublic(config));
                 _store.State.LastSyncAt = TraceHelpers.NowIso();
             }
 
@@ -142,11 +190,27 @@ public sealed class ConfigService : IConfigService
                     target.RemoveAt(index.Value);
                 }
 
+                PersistPublicConfig(ToPublic(config));
                 _store.State.LastSyncAt = TraceHelpers.NowIso();
             }
 
             return GetMasterListsLocked(config);
         }
+    }
+
+    private void PersistPublicConfig(PublicConfig publicConfig)
+    {
+        var json = JsonSerializer.Serialize(publicConfig, PatchOptions);
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        using var connection = _db.OpenConnection();
+        Sql.Execute(connection, """
+            INSERT INTO app_settings (key, payload_json, updated_at_utc)
+            VALUES (@key, @payload, @now)
+            ON CONFLICT (key) DO UPDATE
+            SET payload_json = EXCLUDED.payload_json,
+                updated_at_utc = EXCLUDED.updated_at_utc;
+            """,
+            ("@key", SettingsKey), ("@payload", json), ("@now", now));
     }
 
     public bool VerifyPin(string? pin)

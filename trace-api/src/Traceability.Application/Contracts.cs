@@ -368,6 +368,7 @@ public interface IConfigService
     PublicConfig GetPublicConfig();
     PublicConfig UpdateConfig(JsonObject patch);
     PublicConfig ResetConfig();
+    void LoadPersistedConfig(string? fallbackSerialPattern);
     MasterListsResponse GetMasterLists();
     MasterListsResponse AddMasterValue(string key, string value);
     MasterListsResponse RemoveMasterValue(string key, int? index, string? value);

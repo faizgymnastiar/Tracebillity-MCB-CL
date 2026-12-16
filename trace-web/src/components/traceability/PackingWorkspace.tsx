@@ -27,6 +27,8 @@ interface WorkOrderSummary {
   ok: number;
   inner: number;
   outer: number;
+  innerCapacity?: number;
+  outerCapacity?: number;
   innerStockAvailable?: number;
   innerStockBound?: number;
   outerStockAvailable?: number;
@@ -92,10 +94,12 @@ async function packingRequest<T>(route: string, options?: RequestInit): Promise<
 export function PackingWorkspace({
   production,
   kind,
+  configuredCapacity,
   title,
 }: {
   production: ProductionContext | null;
   kind: PackingKind;
+  configuredCapacity?: number;
   title?: string;
 }) {
   const [qr, setQr] = useState('');
@@ -112,6 +116,10 @@ export function PackingWorkspace({
   const meta = PACKING_META[kind];
   const resolvedTitle = title ?? (kind === 'inner' ? 'Packing Inner' : 'Packing Outer');
   const openBox = Boolean(state?.box.qr && !state.box.closedAt);
+  const liveCapacity =
+    state?.capacity
+    ?? (kind === 'inner' ? summary?.innerCapacity : summary?.outerCapacity)
+    ?? configuredCapacity;
 
   useEffect(() => {
     setState(null);
@@ -187,11 +195,18 @@ export function PackingWorkspace({
         eyebrow={meta.eyebrow}
         description={meta.description}
         actions={
-          state ? (
-            <StatusBadge tone={state.box.closedAt ? 'ok' : 'rework'}>
-              {state.box.qr} • {state.count}/{state.capacity} ({state.box.closedAt ? 'Ditutup' : 'Terbuka'})
-            </StatusBadge>
-          ) : null
+          <div className="panel-actions">
+            {typeof liveCapacity === 'number' && liveCapacity > 0 ? (
+              <StatusBadge tone="neutral">
+                Kapasitas {formatNumber(liveCapacity)} {kind === 'inner' ? 'pcs / inner' : 'inner / outer'}
+              </StatusBadge>
+            ) : null}
+            {state ? (
+              <StatusBadge tone={state.box.closedAt ? 'ok' : 'rework'}>
+                {state.box.qr} • {state.count}/{state.capacity} ({state.box.closedAt ? 'Ditutup' : 'Terbuka'})
+              </StatusBadge>
+            ) : null}
+          </div>
         }
       />
 
@@ -331,7 +346,7 @@ export function PackingWorkspace({
                       <button
                         type="button"
                         className="btn-primary"
-                        disabled={busy || state.count !== state.capacity}
+                        disabled={busy || state.count < state.capacity}
                         onClick={() => void update('close')}
                       >
                         <Icon name="check" size={14} /> {meta.closeButtonLabel}

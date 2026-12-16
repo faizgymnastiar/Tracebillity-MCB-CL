@@ -7,12 +7,19 @@ namespace Traceability.Infrastructure.Foundation;
 public sealed record PackingBox(string Qr, string Kind, string Wo, string Sku,
     string Client, string Shipping, string? ClosedAt);
 
-public sealed class PackingService(TraceDb db, INgWorkflowService workflow)
+public sealed class PackingService(TraceDb db, INgWorkflowService workflow, IConfigService config)
 {
+    private int GetCapacity(string kind)
+    {
+        var current = config.GetConfig();
+        var configured = kind == "INNER" ? current.InnerCap : current.OuterCap;
+        return Math.Max(1, configured);
+    }
+
     public object Mutate(CallerPrincipal caller, ProductionContextDto context, string kind,
         string action, string qr, string? member)
     {
-        var capacity = kind == "INNER" ? 10 : 12;
+        var capacity = GetCapacity(kind);
         qr = NormalizeBoxQr(qr, kind);
         if (kind == "INNER")
         {
@@ -65,7 +72,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow)
         var members = Members(connection, box);
         if (action == "close" && box.ClosedAt is null)
         {
-            if (members.Count != capacity)
+            if (members.Count < capacity)
                 throw FoundationErrors.Conflict("BOX_INCOMPLETE", $"Box harus berisi {capacity} anggota.");
             Sql.Execute(connection, "UPDATE packing_boxes SET closed_by=@actor, closed_at=@now WHERE qr=@qr;",
                 ("@actor", actor), ("@now", now), ("@qr", qr));
@@ -73,7 +80,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow)
                 UPDATE ng_labels
                 SET bound_serial = @boundRef
                 WHERE payload = @qr AND namespace = @kind AND status = 'BOUND';
-                """, ("@boundRef", $"WO {wo} (ditutup {capacity}/{capacity})"), ("@qr", qr), ("@kind", kind));
+                """, ("@boundRef", $"WO {wo} (ditutup {members.Count}/{capacity})"), ("@qr", qr), ("@kind", kind));
             box = box with { ClosedAt = now };
         }
 
@@ -393,6 +400,8 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow)
                 ok = r.GetInt64(0),
                 inner = r.GetInt64(1),
                 outer = r.GetInt64(2),
+                innerCapacity = GetCapacity("INNER"),
+                outerCapacity = GetCapacity("OUTER"),
                 innerStockAvailable,
                 innerStockBound,
                 outerStockAvailable,

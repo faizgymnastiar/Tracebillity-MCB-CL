@@ -88,11 +88,12 @@ if (!accountService.HasAnyAccount())
     foundationLogger.LogInformation("Provisioning admin awal:{NewLine}{Report}", Environment.NewLine, provisioningReport);
 }
 
+var configService = app.Services.GetRequiredService<IConfigService>();
+configService.LoadPersistedConfig(builder.Configuration["Trace:Ng:SerialPattern"]);
 var traceStore = app.Services.GetRequiredService<ITraceStore>();
 var masterProjection = app.Services.GetRequiredService<IMasterProjection>();
 lock (traceStore.Gate)
 {
-    traceStore.State.Config.SnPattern = builder.Configuration["Trace:Ng:SerialPattern"] ?? string.Empty;
     masterProjection.Apply(traceStore.State.Config);
 }
 

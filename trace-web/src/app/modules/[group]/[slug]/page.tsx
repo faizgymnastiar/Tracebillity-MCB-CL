@@ -119,6 +119,7 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
       <PackingWorkspace
         production={session.production}
         kind={kind}
+        configuredCapacity={kind === 'inner' ? config.innerCap : config.outerCap}
         title={getNavLabelBySlug(slug, kind === 'inner' ? 'Packing Inner' : 'Packing Outer')}
       />,
     );
