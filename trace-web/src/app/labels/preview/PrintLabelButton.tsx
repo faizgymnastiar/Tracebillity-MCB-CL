@@ -10,8 +10,8 @@ export function PrintLabelButton({ expectedCount }: { expectedCount: number }) {
     setBusy(true);
     setError('');
     try {
-      const images = [...document.querySelectorAll<HTMLImageElement>('.ng-label-print img')];
-      if (images.length !== expectedCount) throw new Error('Jumlah QR tidak sesuai.');
+      const images = [...document.querySelectorAll<HTMLImageElement>('img.label-qr, img.box-label-template')];
+      if (document.querySelectorAll('img.label-qr').length !== expectedCount) throw new Error('Jumlah QR tidak sesuai.');
       await Promise.all(images.map((image) => image.decode()));
       window.print();
     } catch {

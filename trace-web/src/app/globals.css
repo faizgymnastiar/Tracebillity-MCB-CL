@@ -2517,3 +2517,24 @@ button.label-ns-card.active {
 .admin-report-attention { margin: 0; }
 .admin-report-attention div { padding: 10px 12px; border: 1px solid #dce3ee; border-radius: 6px; }
 .admin-report-attention dd { margin: 4px 0 0; font-size: 22px; font-weight: 700; }
+
+/* Stiker box INNER/OUTER: template BOSS + QR di kotak kosong (lihat lib/boxLabelTemplates.ts). */
+.box-label-list { display: flex; flex-wrap: wrap; gap: 16px; padding-top: 12px; }
+.box-label { position: relative; margin: 0; background: white; box-shadow: 0 0 0 1px #cbd5e1; flex: none; }
+.box-label-template { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+.box-label-qr { position: absolute; image-rendering: pixelated; }
+.box-label figcaption { position: absolute; top: 100%; left: 0; margin-top: 4px; font: 12px/1.2 monospace; }
+.box-label-list .box-label { margin-bottom: 20px; }
+
+@media print {
+  html:has(.box-label-print), body:has(.box-label-print) { margin: 0; padding: 0; background: white; }
+  .box-label-print { max-width: none; margin: 0; padding: 0; }
+  .box-label-print header { display: none; }
+  .box-label-print .box-label-list { display: block; padding: 0; }
+  .box-label-print .box-label { box-shadow: none; margin: 0; break-inside: avoid; }
+  .box-label-print .box-label:not(:last-child) { break-after: page; }
+}
+
+/* Popup pratinjau di dalam halaman Generate ID (tanpa tab baru). */
+.label-preview-frame { width: 100%; height: min(75vh, 820px); border: 0; background: white; }
+.link-button { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }

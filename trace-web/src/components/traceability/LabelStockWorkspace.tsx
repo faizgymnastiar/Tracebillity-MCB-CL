@@ -221,6 +221,7 @@ export function LabelStockWorkspace({
   const verifyInput = useRef<HTMLInputElement>(null);
   const [resolved, setResolved] = useState<NgLabelInfo | null>(null);
   const [scanError, setScanError] = useState('');
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const nsMeta = NAMESPACE_META[activeNs];
 
@@ -665,14 +666,14 @@ export function LabelStockWorkspace({
       label: 'Payload QR',
       defaultWidth: 185,
       render: (row) => (
-        <a
-          href={`/labels/preview?label=${encodeURIComponent(row.id)}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`Lihat QR ${row.id} di tab baru`}
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => setPreviewUrl(`/labels/preview?label=${encodeURIComponent(row.id)}&embed=1`)}
+          aria-label={`Lihat QR ${row.id}`}
         >
           {row.payload} · Lihat QR
-        </a>
+        </button>
       ),
     },
     {
@@ -1575,41 +1576,27 @@ export function LabelStockWorkspace({
                     <StatusBadge tone="ok">{countChip('stok', detail.batch.availableCount)}</StatusBadge>
                     <StatusBadge tone="info">{countChip('terpakai', detail.batch.boundCount)}</StatusBadge>
                     <StatusBadge tone="neutral">{detail.printJobs.length} job cetak</StatusBadge>
-                    <a
+                    <button
+                      type="button"
                       className="label-preview-action"
-                      href={`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      onClick={() => setPreviewUrl(`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&embed=1`)}
                     >
                       Pratinjau batch
-                    </a>
+                    </button>
                     {canManage ? (
-                      <a
+                      <button
+                        type="button"
                         className="label-preview-action label-preview-action-primary"
-                        href={
-                          `/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&print=1`
+                        onClick={() => setPreviewUrl(
+                          `/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&print=1&embed=1`
                           + (selected.length > 0 && selected.length !== detail.batch.quantity
                             ? `&selected=${selected.map(encodeURIComponent).join(',')}`
-                            : '')
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(event) => {
-                          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                          const preview = window.open(
-                            event.currentTarget.href,
-                            'labelPrintPreview',
-                            'popup,width=1020,height=760',
-                          );
-                          if (preview) {
-                            event.preventDefault();
-                            preview.focus();
-                          }
-                        }}
+                            : ''),
+                        )}
                       >
                         <Icon name="print" size={14} />{' '}
                         {selected.length ? `Cetak USB (${selected.length} label)` : 'Cetak USB (seluruh batch)'}
-                      </a>
+                      </button>
                     ) : null}
                   </>
                 ) : null}
@@ -1705,6 +1692,25 @@ export function LabelStockWorkspace({
                 )}
               </div>
             ) : null}
+          </div>
+        </div>
+      ) : null}
+      {previewUrl ? (
+        <div
+          className="ltn-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau label"
+          onClick={() => setPreviewUrl(null)}
+        >
+          <div className="ltn-modal-card ltn-modal-wide" onClick={(event) => event.stopPropagation()}>
+            <div className="dialog-head">
+              <h2>Pratinjau label</h2>
+              <button type="button" onClick={() => setPreviewUrl(null)} aria-label="Tutup pratinjau">
+                <Icon name="close" size={14} /> Tutup
+              </button>
+            </div>
+            <iframe className="label-preview-frame" src={previewUrl} title="Pratinjau label" />
           </div>
         </div>
       ) : null}

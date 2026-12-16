@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { callTraceApi } from '@/server/trace-backend';
 import { getTraceSession } from '@/server/session';
+import { BOX_LABEL_TEMPLATES, boxTemplateImage, poleOfPayload } from '@/lib/boxLabelTemplates';
 import { PrintLabelButton } from './PrintLabelButton';
 import type { LabelBatchDetail, NgLabelInfo } from '@/types';
 
@@ -12,12 +13,15 @@ const pageSize = 24;
 export default async function LabelPreviewPage({
   searchParams,
 }: {
-  searchParams: Promise<{ batch?: string; label?: string; page?: string; print?: string; selected?: string | string[] }>;
+  searchParams: Promise<{
+    batch?: string; label?: string; page?: string; print?: string; selected?: string | string[]; embed?: string;
+  }>;
 }) {
-  const [{ batch, label, page, print, selected }, session] = await Promise.all([searchParams, getTraceSession()]);
+  const [{ batch, label, page, print, selected, embed }, session] = await Promise.all([searchParams, getTraceSession()]);
   const sessionToken = session.token;
   if (!sessionToken) redirect('/login');
   const printMode = Boolean(batch && print === '1');
+  const embedded = embed === '1';
   if (printMode && !session.remote?.permissions.includes('print.manage')) {
     return <main className="ng-label-preview"><h1>Akses cetak ditolak</h1></main>;
   }
@@ -46,8 +50,74 @@ export default async function LabelPreviewPage({
   }
   const totalPages = Math.max(1, Math.ceil(labels.length / pageSize));
   const currentPage = Math.min(totalPages, Math.max(1, Number.parseInt(page ?? '', 10) || 1));
-  const pageLink = (number: number) => `/labels/preview?batch=${encodeURIComponent(batch ?? '')}&page=${number}`;
+  const pageLink = (number: number) =>
+    `/labels/preview?batch=${encodeURIComponent(batch ?? '')}&page=${number}${embedded ? '&embed=1' : ''}`;
   const visibleLabels = printMode ? printLabels : labels.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const namespace = labels[0]?.namespace ?? 'NG';
+  const box = namespace === 'INNER' || namespace === 'OUTER' ? BOX_LABEL_TEMPLATES[namespace] : null;
+  const qrSrc = (item: NgLabelInfo) => `/api/v1/labels/qr?value=${encodeURIComponent(item.payload)}`;
+
+  const backLink = embedded ? null : (
+    <Link href={`/modules/traceability/labels?ns=${encodeURIComponent(namespace)}`}>
+      Generate ID ({namespace})
+    </Link>
+  );
+  const pager = !printMode && totalPages > 1 && <nav aria-label="Halaman label">
+    {currentPage > 1 && <Link href={pageLink(currentPage - 1)}>Sebelumnya</Link>}
+    <span>Halaman {currentPage} dari {totalPages}</span>
+    {currentPage < totalPages && <Link href={pageLink(currentPage + 1)}>Berikutnya</Link>}
+  </nav>;
+
+  if (box) {
+    const missingPole = visibleLabels.filter((item) => !poleOfPayload(item.payload));
+    return (
+      <main className={printMode ? 'ng-label-preview box-label-print' : 'ng-label-preview'}>
+        {printMode && <style>{`@media print { @page { size: ${box.width}mm ${box.height}mm; margin: 0; } }`}</style>}
+        <header>
+          {backLink}
+          <h1>{batch ? `Pratinjau batch ${batch}` : `Pratinjau ${labels[0].id}`}</h1>
+          <p>Stiker {namespace} {box.width} × {box.height} mm · 1 stiker per label · template + QR</p>
+          {missingPole.length > 0 && <p role="alert">
+            {missingPole.length} label dibuat sebelum ada pilihan pole (mis. {missingPole[0].payload}) sehingga
+            tidak punya template 1P/3P. Generate ulang batch dengan memilih 1 Pole atau 3 Pole.
+          </p>}
+          {printMode && <>
+            <p>Pilih antrean ARGOX, ukuran kertas {box.width} × {box.height} mm, skala 100%, matikan header dan footer.</p>
+            {printLabels.length > 0 && missingPole.length === 0 && <PrintLabelButton expectedCount={printLabels.length} />}
+          </>}
+        </header>
+        <div className="box-label-list">
+          {visibleLabels.map((item) => {
+            const pole = poleOfPayload(item.payload);
+            return (
+              <figure
+                key={item.id}
+                className="box-label"
+                style={{ width: `${box.width}mm`, height: `${box.height}mm` }}
+              >
+                {pole && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img className="box-label-template" src={boxTemplateImage(namespace, pole)} alt={`Template ${namespace} ${pole}`} />
+                )}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  className="label-qr box-label-qr"
+                  src={qrSrc(item)}
+                  alt={`QR ${item.payload}`}
+                  style={{
+                    left: `${box.qrLeft}mm`, top: `${box.qrTop}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
+                  }}
+                />
+                {!printMode && <figcaption>{item.payload}</figcaption>}
+              </figure>
+            );
+          })}
+        </div>
+        {pager}
+      </main>
+    );
+  }
+
   const rows = Array.from({ length: Math.ceil(visibleLabels.length / 4) }, (_, index) =>
     visibleLabels.slice(index * 4, index * 4 + 4));
 
@@ -55,9 +125,7 @@ export default async function LabelPreviewPage({
     <main className={printMode ? 'ng-label-preview ng-label-print' : 'ng-label-preview'}>
       {printMode && <style>{'@media print { @page { size: 95mm 13mm; margin: 0; } }'}</style>}
       <header>
-        <Link href={`/modules/traceability/labels?ns=${encodeURIComponent(labels[0]?.namespace ?? 'NG')}`}>
-          Generate ID ({labels[0]?.namespace ?? 'NG'})
-        </Link>
+        {backLink}
         <h1>{batch ? `Pratinjau batch ${batch}` : `Pratinjau ${labels[0].id}`}</h1>
         <p>Media 95 mm · Label 20 × 10 mm · 4 kolom · Celah 3 mm horizontal dan vertikal</p>
         {printMode && <>
@@ -76,17 +144,13 @@ export default async function LabelPreviewPage({
           {row.map((item) => (
             <li key={item.id}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/api/v1/labels/qr?value=${encodeURIComponent(item.id)}`} alt={`QR ${item.payload}`} />
+              <img className="label-qr" src={`/api/v1/labels/qr?value=${encodeURIComponent(item.id)}`} alt={`QR ${item.payload}`} />
               <strong>{item.id}</strong>
             </li>
           ))}
         </ol>)}
       </div>
-      {!printMode && totalPages > 1 && <nav aria-label="Halaman label">
-        {currentPage > 1 && <Link href={pageLink(currentPage - 1)}>Sebelumnya</Link>}
-        <span>Halaman {currentPage} dari {totalPages}</span>
-        {currentPage < totalPages && <Link href={pageLink(currentPage + 1)}>Berikutnya</Link>}
-      </nav>}
+      {pager}
     </main>
   );
 }
