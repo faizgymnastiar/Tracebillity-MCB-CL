@@ -12,7 +12,7 @@ import { ALL_EXPORT_COLUMNS } from '@/lib/config';
 import { cn } from '@/lib/cn';
 import { getFullTimestamp } from '@/lib/datetime';
 import { formatDateDisplay, formatNumber, formatPercent } from '@/lib/formatters';
-import { EmptyState, PageHeader, Panel, StatusBadge } from '@/components/ui/SharedUi';
+import { PageHeader, Panel, StatusBadge } from '@/components/ui/SharedUi';
 
 interface ExportStudioWorkspaceProps {
   initialData: TraceRecordListResponse;
@@ -119,8 +119,19 @@ export function ExportStudioWorkspace({
     ng: applied.status === 'ALL' || applied.status === 'NG' ? data.counts.ng : 0,
   };
 
+  const statusLabel = STATUS_OPTIONS.find((option) => option.value === applied.status)?.label ?? applied.status;
+  const periodLabel = applied.date ? formatDateDisplay(applied.date) : 'Semua tanggal';
+  const companyPrefix = companyName.trim() || 'LELCO';
+  const printStamp = printedAt ? ` • Dicetak: ${printedAt}` : '';
+
+  const handlePrint = (): void => {
+    setPrintedAt(getFullTimestamp());
+    window.setTimeout(() => window.print(), 40);
+  };
+
   return (
     <>
+      <style>{'@media print { @page { size: A4 landscape; margin: 10mm; } }'}</style>
       <PageHeader
         eyebrow="TRACEABILITY • EXPORT STUDIO"
         title={title}
@@ -159,124 +170,118 @@ export function ExportStudioWorkspace({
             </button>
             <a href={`${exportHref}&format=xlsx`}>Unduh Excel</a>
             <a href={exportHref}>Unduh CSV</a>
-            <button type="button" onClick={() => window.print()}>Cetak laporan</button>
+            <button type="button" onClick={handlePrint}>Cetak laporan</button>
           </div>
         </div>
         {error ? <p className="helper" style={{ color: '#a30f2d', marginTop: 8 }}>{error}</p> : null}
       </section>
 
-      <div id="daily-report-preview" className={cn('report-paper', !previewOpen && 'report-preview-closed')}>
-        <div className="report-head">
-          <div>
-            <div className="eyebrow">{companyName}</div>
-            <h2>{title}</h2>
-            <p className="helper" style={{ margin: '6px 0 0' }}>
-              Periode {applied.date ? formatDateDisplay(applied.date) : 'semua tanggal'}
-              {' '}• {STATUS_OPTIONS.find((option) => option.value === applied.status)?.label} • Total{' '}
-              {formatNumber(data.total)} baris
-            </p>
+      <div id="daily-report-preview" className={cn('report-paper excel-report', !previewOpen && 'report-preview-closed')}>
+        <section className="excel-sheet" aria-labelledby="report-summary-heading">
+          <div className="report-table-scroll" role="region" tabIndex={0} aria-labelledby="report-summary-heading">
+            <table className="excel-table report-summary-table">
+              <thead>
+                <tr className="excel-title-row">
+                  <th colSpan={9} id="report-summary-heading">{companyPrefix} | Rekap Harian</th>
+                </tr>
+                <tr className="excel-subtitle-row">
+                  <th colSpan={9}>
+                    Periode WIB: {periodLabel} • Semua status • Sinkronisasi {summary.lastSyncAt.slice(11, 19)} UTC
+                    {printStamp}
+                  </th>
+                </tr>
+                <tr className="excel-spacer-row" aria-hidden="true">
+                  <td colSpan={9} />
+                </tr>
+                <tr className="excel-header-row">
+                  <th>Tanggal</th>
+                  <th>Hari</th>
+                  <th className="num">Total scan</th>
+                  <th className="num">Direct OK</th>
+                  <th className="num">OK setelah rework</th>
+                  <th className="num">NG</th>
+                  <th className="num">Inner ditutup</th>
+                  <th className="num">Outer ditutup</th>
+                  <th className="num">Porsi Direct OK</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.items.length === 0 ? (
+                  <tr className="excel-empty-row">
+                    <td colSpan={9}>Tidak ada data pada periode atau filter ini.</td>
+                  </tr>
+                ) : (
+                  summary.items.map((row) => (
+                    <tr key={row.isoDate}>
+                      <td>{formatDateDisplay(row.isoDate)}</td>
+                      <td>{row.dayName}</td>
+                      <td className="num">{formatNumber(row.total)}</td>
+                      <td className="num">{formatNumber(row.directOk)}</td>
+                      <td className="num">{formatNumber(row.afterRework)}</td>
+                      <td className="num">{formatNumber(row.ngCount)}</td>
+                      <td className="num">{formatNumber(row.innerBoxes)}</td>
+                      <td className="num">{formatNumber(row.outerBoxes)}</td>
+                      <td className="num">{formatPercent(row.directOk, row.total)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
-          <div className="report-timestamp">
-            <div className="helper">Dicetak</div>
-            <b className="mono" style={{ fontSize: 12 }}>
-              {printedAt || '—'}
-            </b>
-            <div className="helper" style={{ marginTop: 4 }}>
-              Sumber sinkronisasi {summary.lastSyncAt.slice(11, 19)} UTC
-            </div>
-          </div>
-        </div>
+        </section>
 
-        <div className="kpis report-kpis">
-          <div className="kpi kpi-highlight">
-            <span className="label">Total Baris</span>
-            <strong>{formatNumber(totals.total)}</strong>
-            <p className="meta">Hasil filter aktif</p>
-          </div>
-          <div className="kpi">
-            <span className="label">Direct OK</span>
-            <strong style={{ color: '#0b6b46' }}>{formatNumber(totals.directOk)}</strong>
-            <p className="meta">Lolos gerbang akhir</p>
-          </div>
-          <div className="kpi">
-            <span className="label">After Rework</span>
-            <strong style={{ color: '#a34f00' }}>{formatNumber(totals.afterRework)}</strong>
-            <p className="meta">Lulus perbaikan</p>
-          </div>
-          <div className="kpi">
-            <span className="label">NG</span>
-            <strong style={{ color: '#a30f2d' }}>{formatNumber(totals.ng)}</strong>
-            <p className="meta">Kejadian NG tercatat</p>
-          </div>
-        </div>
-
-        <h3 id="report-summary-heading">Rekap harian (semua status)</h3>
-        {summary.items.length === 0 && <p className="helper">Belum ada scan atau penutupan box pada periode ini.</p>}
-        <div className="report-table-scroll" role="region" tabIndex={0} aria-labelledby="report-summary-heading">
-        <table className="report-summary-table">
-          <thead>
-            <tr>
-              <th>Tanggal</th>
-              <th>Hari</th>
-              <th style={{ textAlign: 'right' }}>Total</th>
-              <th style={{ textAlign: 'right' }}>Direct OK</th>
-              <th style={{ textAlign: 'right' }}>After RWK</th>
-              <th style={{ textAlign: 'right' }}>NG</th>
-              <th style={{ textAlign: 'right' }}>Inner</th>
-              <th style={{ textAlign: 'right' }}>Outer</th>
-              <th style={{ textAlign: 'right' }}>Porsi Direct OK</th>
-            </tr>
-          </thead>
-          <tbody>
-            {summary.items.map((row) => (
-              <tr key={row.isoDate}>
-                <td>{formatDateDisplay(row.isoDate)}</td>
-                <td>{row.dayName}</td>
-                <td className="num">{formatNumber(row.total)}</td>
-                <td className="num">{formatNumber(row.directOk)}</td>
-                <td className="num">{formatNumber(row.afterRework)}</td>
-                <td className="num">{formatNumber(row.ngCount)}</td>
-                <td className="num">{formatNumber(row.innerBoxes)}</td>
-                <td className="num">{formatNumber(row.outerBoxes)}</td>
-                <td className="num">{formatPercent(row.directOk, row.total)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
-
-        <h3 id="report-details-heading">Detail traceability</h3>
-        {data.items.length === 0 ? (
-          <EmptyState>Tidak ada baris untuk periode ini.</EmptyState>
-        ) : (
+        <section className="excel-sheet excel-sheet-break" aria-labelledby="report-details-heading">
           <div className="report-table-scroll" role="region" tabIndex={0} aria-labelledby="report-details-heading">
-          <table className="report-detail-table">
-            <thead>
-              <tr>
-                <th style={{ width: 36 }}>No</th>
-                {activeColumns.map((column) => (
-                  <th key={column.key}>{column.label}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.slice(0, PREVIEW_LIMIT).map((record, index) => (
-                <tr key={record.id}>
-                  <td className="num">{index + 1}</td>
+            <table className="excel-table report-detail-table">
+              <thead>
+                <tr className="excel-title-row">
+                  <th colSpan={activeColumns.length + 1} id="report-details-heading">
+                    {companyPrefix} | Detail Traceability
+                  </th>
+                </tr>
+                <tr className="excel-subtitle-row">
+                  <th colSpan={activeColumns.length + 1}>
+                    Periode WIB: {periodLabel} • Status: {statusLabel} • {formatNumber(data.total)} baris
+                    {' '}(Direct OK: {formatNumber(totals.directOk)} | After Rework: {formatNumber(totals.afterRework)}
+                    {' '}| NG: {formatNumber(totals.ng)}){printStamp}
+                  </th>
+                </tr>
+                <tr className="excel-spacer-row" aria-hidden="true">
+                  <td colSpan={activeColumns.length + 1} />
+                </tr>
+                <tr className="excel-header-row">
+                  <th className="col-no">No</th>
                   {activeColumns.map((column) => (
-                    <td key={column.key} className={column.key === 'no' ? 'num' : undefined}>
-                      {column.key === 'isoDate' ? formatDateDisplay(record.isoDate) : cellText(record, column.key)}
-                    </td>
+                    <th key={column.key}>{column.label}</th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {data.items.length === 0 ? (
+                  <tr className="excel-empty-row">
+                    <td colSpan={activeColumns.length + 1}>Tidak ada data pada periode atau filter ini.</td>
+                  </tr>
+                ) : (
+                  data.items.slice(0, PREVIEW_LIMIT).map((record, index) => (
+                    <tr key={record.id}>
+                      <td className="num">{index + 1}</td>
+                      {activeColumns.map((column) => (
+                        <td key={column.key} className={column.key === 'no' ? 'num' : undefined}>
+                          {column.key === 'isoDate' ? formatDateDisplay(record.isoDate) : cellText(record, column.key)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
-        )}
+        </section>
+
         {data.total > PREVIEW_LIMIT ? (
-          <p className="helper" style={{ marginTop: 10 }}>
-            Pratinjau dibatasi {PREVIEW_LIMIT} baris. Unduh Excel atau CSV untuk mendapatkan seluruh {formatNumber(data.total)} baris.
+          <p className="helper no-print" style={{ marginTop: 10 }}>
+            Pratinjau dibatasi {PREVIEW_LIMIT} baris. Unduh Excel atau CSV untuk mendapatkan seluruh{' '}
+            {formatNumber(data.total)} baris.
           </p>
         ) : null}
       </div>

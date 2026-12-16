@@ -1421,9 +1421,94 @@ a.link:hover {
 
 .report-paper tbody tr:nth-child(even) { background: #f7f9fc; }
 
-.report-paper td.num {
+.report-paper td.num,
+.report-paper th.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.excel-report {
+  display: grid;
+  gap: 28px;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.excel-sheet { min-width: 0; }
+
+.report-paper table.excel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: Calibri, "Segoe UI", Arial, sans-serif;
+  font-size: 12px;
+  color: #0f172a;
+}
+
+.report-paper .excel-table .excel-title-row th {
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 16px;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 6px 8px 3px;
+  border: 1px solid #cbd5e1;
+  border-bottom: 0;
+  text-align: left;
+}
+
+.report-paper .excel-table .excel-subtitle-row th {
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 0 8px 7px;
+  border: 1px solid #cbd5e1;
+  border-top: 0;
+  text-align: left;
+}
+
+.report-paper .excel-table .excel-spacer-row td {
+  height: 8px;
+  padding: 0;
+  background: #ffffff;
+  border-left: 1px solid #cbd5e1;
+  border-right: 1px solid #cbd5e1;
+}
+
+.report-paper .excel-table .excel-header-row th {
+  background: #161b41;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0.2px;
+  padding: 7px 8px;
+  border: 1px solid #161b41;
+  vertical-align: middle;
+}
+
+.report-paper .excel-table .excel-header-row th.col-no {
+  width: 38px;
+  text-align: right;
+}
+
+.report-paper .excel-table tbody td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  vertical-align: middle;
+}
+
+.report-paper .excel-table tbody tr:nth-child(odd) { background: #ffffff; }
+.report-paper .excel-table tbody tr:nth-child(even) { background: #eef3f8; }
+
+.report-paper .excel-table tbody tr.excel-empty-row td {
+  background: #ffffff;
+  color: #475569;
+  font-style: italic;
+  padding: 10px 8px;
 }
 
 .chip-row {
@@ -2136,14 +2221,36 @@ code {
     border: 0;
     box-shadow: none;
     padding: 0;
+    margin: 0;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
+  .excel-report { display: block; }
+  .excel-sheet + .excel-sheet { margin-top: 18px; }
+  .excel-sheet-break { break-before: page; page-break-before: always; }
   .report-paper .report-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .report-paper .report-table-scroll { overflow: visible; }
   .report-paper .report-summary-table,
-  .report-paper .report-detail-table { min-width: 0; table-layout: fixed; }
+  .report-paper .report-detail-table { min-width: 0; table-layout: auto; width: 100%; }
+  .report-paper thead { display: table-header-group; }
   .report-paper th,
-  .report-paper td { padding: 4px; font-size: 9px; overflow-wrap: anywhere; }
+  .report-paper td { padding: 4px 6px; font-size: 8.5pt; overflow-wrap: anywhere; }
+  .report-paper .excel-table .excel-title-row th { font-size: 13pt; padding: 5px 6px 2px; }
+  .report-paper .excel-table .excel-subtitle-row th { font-size: 8.5pt; padding: 0 6px 5px; }
+  .report-paper .excel-table .excel-header-row th {
+    background: #161b41 !important;
+    color: #ffffff !important;
+    border-color: #161b41 !important;
+    font-size: 8.5pt;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .report-paper .excel-table tbody tr:nth-child(even) td {
+    background: #eef3f8 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   .report-paper tr { break-inside: avoid; }
 }
 
