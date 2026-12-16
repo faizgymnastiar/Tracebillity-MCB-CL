@@ -22,7 +22,7 @@ interface Calibration {
 const defaultsFor = (namespace: string, rowWidth: number): Calibration =>
   namespace === 'INNER'
     ? { paperWidth: 104, offsetX: 15, offsetY: 1, gapAdjust: 0, scale: 100 }
-    : { paperWidth: rowWidth, offsetX: 0, offsetY: 0, gapAdjust: 0, scale: namespace === 'OUTER' ? 96 : 100 };
+    : { paperWidth: rowWidth, offsetX: 0, offsetY: 0, gapAdjust: 0, scale: 100 };
 
 function apply(calibration: Calibration): void {
   const root = document.documentElement.style;
@@ -117,7 +117,8 @@ export function BoxPrintCalibration({ namespace, rowWidth, stickerHeight }: {
   const paperWidth = Math.max(rowWidth, value.paperWidth);
   const printCss = `@media print { @page { size: ${paperWidth}mm ${stickerHeight}mm; margin: 0; }`
     + ` html, body { width: ${paperWidth}mm !important; }`
-    + ` .box-label-print .box-label-row { width: ${paperWidth}mm !important; } }`;
+    // Lebar baris mengikuti isinya: label tidak boleh dipotong oleh baris, hanya oleh tepi kertas.
+    + ` .box-label-print .box-label-row { width: max-content !important; } }`;
 
   return (
     <fieldset className="box-calibration">

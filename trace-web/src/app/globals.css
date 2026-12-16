@@ -2541,7 +2541,7 @@ button.label-ns-card.active {
   .box-label-print header { display: none; }
   .box-label-print .box-label-list { display: block; padding: 0; }
   .box-label-print .box-label { box-shadow: none; overflow: hidden; }
-  .box-label-print .box-label-row { margin-top: 0; margin-bottom: 0; break-inside: avoid; overflow: hidden; }
+  .box-label-print .box-label-row { margin-top: 0; margin-bottom: 0; break-inside: avoid; }
   .box-label-print .box-label-row:not(:last-child) { break-after: page; }
 }
 
