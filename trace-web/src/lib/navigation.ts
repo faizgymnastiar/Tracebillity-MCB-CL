@@ -1,4 +1,4 @@
-import type { NavGroupConfig } from '@/types';
+import type { NavGroupConfig, NavItemConfig } from '@/types';
 
 export const NAVIGATION_GROUPS: NavGroupConfig[] = [
   {
@@ -23,22 +23,31 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
     defaultOpen: true,
     items: [
       {
-        slug: 'scan',
-        label: 'Scan OK',
-        href: '/modules/traceability/scan',
-        icon: 'scan',
-        requiredPermission: 'scan.unit',
-        apiEndpoint: '/api/v1/ng/summary',
-        description: 'Gerbang scan end-of-line OK, NG, dan after rework',
-      },
-      {
-        slug: 'quarantine',
-        label: 'Karantina & Rework',
-        href: '/modules/traceability/quarantine',
+        slug: 'scan-ng',
+        label: 'Scan NG',
+        href: '/modules/traceability/scan-ng',
         icon: 'warning',
         requiredPermission: 'ng.record',
         apiEndpoint: '/api/v1/ng/summary',
-        description: 'Karantina NG, catat rework selesai, dan kunci OK akhir dua mode',
+        description: 'Catat unit NG ke karantina dengan label QR internal',
+      },
+      {
+        slug: 'rework',
+        label: 'Rework Selesai',
+        href: '/modules/traceability/rework',
+        icon: 'refresh',
+        requiredPermission: 'ng.record',
+        apiEndpoint: '/api/v1/ng/summary',
+        description: 'Catat penyelesaian perbaikan unit sebelum uji ulang',
+      },
+      {
+        slug: 'ok-akhir',
+        label: 'OK Akhir',
+        href: '/modules/traceability/ok-akhir',
+        icon: 'check',
+        requiredPermission: 'scan.unit',
+        apiEndpoint: '/api/v1/ng/summary',
+        description: 'Kunci hasil scan OK akhir dengan serial atau pasangan label',
       },
       {
         slug: 'labels',
@@ -94,3 +103,15 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
     ],
   },
 ];
+
+export function findNavItemBySlug(slug: string): NavItemConfig | undefined {
+  for (const group of NAVIGATION_GROUPS) {
+    const found = group.items.find((item) => item.slug === slug);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+export function getNavLabelBySlug(slug: string, fallback: string): string {
+  return findNavItemBySlug(slug)?.label ?? fallback;
+}

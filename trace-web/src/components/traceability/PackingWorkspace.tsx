@@ -33,7 +33,15 @@ async function packingRequest<T>(route: string, options?: RequestInit): Promise<
   return result as T;
 }
 
-export function PackingWorkspace({ production, kinds }: { production: ProductionContext | null; kinds: Kind[] }) {
+export function PackingWorkspace({
+  production,
+  kinds,
+  title = 'Packing Inner & Outer',
+}: {
+  production: ProductionContext | null;
+  kinds: Kind[];
+  title?: string;
+}) {
   const [kind, setKind] = useState(kinds[0]);
   const [qr, setQr] = useState('');
   const [member, setMember] = useState('');
@@ -79,7 +87,7 @@ export function PackingWorkspace({ production, kinds }: { production: Production
 
   return (
     <>
-      <PageHeader title="Packing" eyebrow="Traceability" description="Pindai inner atau outer dan anggotanya." />
+      <PageHeader title={title} eyebrow="Traceability" description="Pindai inner atau outer dan anggotanya." />
       {!production?.activeWorkOrderNumber ? <p>Mulai produksi dan pilih WO aktif di beranda.</p> : (
         <section className="scan-form">
           <p>WO {production.activeWorkOrderNumber} · {production.skuName} · {production.lineName} · {production.shiftName}</p>
@@ -162,7 +170,13 @@ const historyStatuses: Record<string, { label: string; tone: Tone }> = {
   QC_HOLD: { label: 'Tahan QC', tone: 'ng' },
 };
 
-export function PackingHistory({ initialSearch }: { initialSearch: string }) {
+export function PackingHistory({
+  initialSearch,
+  title = 'Riwayat Unit',
+}: {
+  initialSearch: string;
+  title?: string;
+}) {
   const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState(initialSearch);
   const [status, setStatus] = useState('');
@@ -216,80 +230,80 @@ export function PackingHistory({ initialSearch }: { initialSearch: string }) {
 
   return (
     <div className="unit-history">
-      <PageHeader title="Riwayat Unit" eyebrow="Traceability" description="Telusuri status unit, riwayat rework, dan kemasannya." />
+      <PageHeader title={title} eyebrow="Traceability" description="Telusuri status unit, riwayat rework, dan kemasannya." />
       <Panel title="Cari unit">
-      <form className="unit-history-filters" onSubmit={(event) => {
-        event.preventDefault();
-        if (busy) return;
-        void load(1, new URLSearchParams({ search, status, from, to }).toString());
-        searchInput.current?.select();
-      }}>
-        <ScanCodePreview value={search} />
-        <label>
-          Serial, ID NG, box, atau WO
-          <input
-            {...scanInputProps}
-            ref={searchInput}
-            autoComplete="off"
-            placeholder="Ketik atau pindai kode"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </label>
-        <label>Status<select value={status} onChange={(event) => setStatus(event.target.value)}>
-          <option value="">Semua status</option>
-          {Object.entries(historyStatuses).map(([value, item]) => <option key={value} value={value}>{item.label}</option>)}
-        </select></label>
-        <label>Dari tanggal<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-        <label>Sampai tanggal<input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
-        <button className="btn-primary" disabled={busy}>{busy && !rows ? 'Memuat…' : 'Cari'}</button>
-        <button type="button" disabled={busy} onClick={() => {
-          setSearch(''); setStatus(''); setFrom(''); setTo('');
-          void load(1, '');
-        }}>Reset</button>
-      </form>
+        <form className="unit-history-filters" onSubmit={(event) => {
+          event.preventDefault();
+          if (busy) return;
+          void load(1, new URLSearchParams({ search, status, from, to }).toString());
+          searchInput.current?.select();
+        }}>
+          <ScanCodePreview value={search} />
+          <label>
+            Serial, ID NG, box, atau WO
+            <input
+              {...scanInputProps}
+              ref={searchInput}
+              autoComplete="off"
+              placeholder="Ketik atau pindai kode"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          <label>Status<select value={status} onChange={(event) => setStatus(event.target.value)}>
+            <option value="">Semua status</option>
+            {Object.entries(historyStatuses).map(([value, item]) => <option key={value} value={value}>{item.label}</option>)}
+          </select></label>
+          <label>Dari tanggal<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
+          <label>Sampai tanggal<input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
+          <button className="btn-primary" disabled={busy}>{busy && !rows ? 'Memuat…' : 'Cari'}</button>
+          <button type="button" disabled={busy} onClick={() => {
+            setSearch(''); setStatus(''); setFrom(''); setTo('');
+            void load(1, '');
+          }}>Reset</button>
+        </form>
       </Panel>
       {notice && <p className="scan-alert error" role="alert">{notice}</p>}
       <Panel title="Hasil pencarian" actions={rows ? <span className="helper">{rows.length} unit di halaman ini</span> : null}>
-      {!rows?.length && (
-        <p className="unit-history-empty" role="status">
-          {busy ? 'Memuat riwayat…' : rows ? 'Tidak ada unit yang cocok dengan filter.' : 'Pindai kode atau klik Cari untuk melihat riwayat.'}
-        </p>
-      )}
-      {rows && rows.length > 0 && <>
-        <div className="unit-history-scroll" tabIndex={0} aria-label="Tabel riwayat unit">
-        <table>
-          <thead>
-            <tr>
-              <th>Serial / ID NG</th><th>Status</th><th>SKU</th><th>WO asal</th>
-              <th>WO tujuan</th><th>Klien tujuan</th><th>Inner</th><th>Outer</th><th>Waktu (WIB)</th>
-            </tr>
-          </thead>
-          <tbody>{rows.map((row) => {
-            const reference = row.serial ?? row.label ?? '';
-            const rowStatus = historyStatuses[row.status];
-            const selected = Boolean(reference && (detail?.history.unit.serial === reference || detail?.history.unit.labelId === reference));
-            return <tr key={reference} data-selected={selected}>
-              <td>
-                <button className="unit-history-reference" aria-pressed={selected} disabled={busy || !reference} onClick={() => void openDetail(reference)}>
-                  {reference || '—'}
-                </button>
-                {row.serial && row.label && <small>{row.label}</small>}
-              </td>
-              <td><StatusBadge tone={rowStatus?.tone ?? 'neutral'}>{rowStatus?.label ?? row.status}</StatusBadge></td>
-              <td>{row.sku}</td><td>{row.originWorkOrder ?? '—'}</td>
-              <td>{row.workOrder ?? '—'}</td><td>{row.client ?? '—'}</td><td>{row.inner ?? '—'}</td><td>{row.outer ?? '—'}</td>
-              <td>{timeFormat.format(new Date(row.time))}</td>
-            </tr>;
-          })}</tbody>
-        </table>
-        </div>
-        <nav className="unit-history-pages" aria-label="Halaman riwayat">
-          <button disabled={busy || page === 1} onClick={() => void load(page - 1, query)}>Sebelumnya</button>
-          <span>Halaman {page}</span>
-          <button disabled={busy || !hasNext} onClick={() => void load(page + 1, query)}>Berikutnya</button>
-        </nav>
-      </>}
+        {!rows?.length && (
+          <p className="unit-history-empty" role="status">
+            {busy ? 'Memuat riwayat…' : rows ? 'Tidak ada unit yang cocok dengan filter.' : 'Pindai kode atau klik Cari untuk melihat riwayat.'}
+          </p>
+        )}
+        {rows && rows.length > 0 && <>
+          <div className="unit-history-scroll" tabIndex={0} aria-label="Tabel riwayat unit">
+            <table>
+              <thead>
+                <tr>
+                  <th>Serial / ID NG</th><th>Status</th><th>SKU</th><th>WO asal</th>
+                  <th>WO tujuan</th><th>Klien tujuan</th><th>Inner</th><th>Outer</th><th>Waktu (WIB)</th>
+                </tr>
+              </thead>
+              <tbody>{rows.map((row) => {
+                const reference = row.serial ?? row.label ?? '';
+                const rowStatus = historyStatuses[row.status];
+                const selected = Boolean(reference && (detail?.history.unit.serial === reference || detail?.history.unit.labelId === reference));
+                return <tr key={reference} data-selected={selected}>
+                  <td>
+                    <button className="unit-history-reference" aria-pressed={selected} disabled={busy || !reference} onClick={() => void openDetail(reference)}>
+                      {reference || '—'}
+                    </button>
+                    {row.serial && row.label && <small>{row.label}</small>}
+                  </td>
+                  <td><StatusBadge tone={rowStatus?.tone ?? 'neutral'}>{rowStatus?.label ?? row.status}</StatusBadge></td>
+                  <td>{row.sku}</td><td>{row.originWorkOrder ?? '—'}</td>
+                  <td>{row.workOrder ?? '—'}</td><td>{row.client ?? '—'}</td><td>{row.inner ?? '—'}</td><td>{row.outer ?? '—'}</td>
+                  <td>{timeFormat.format(new Date(row.time))}</td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>
+          <nav className="unit-history-pages" aria-label="Halaman riwayat">
+            <button disabled={busy || page === 1} onClick={() => void load(page - 1, query)}>Sebelumnya</button>
+            <span>Halaman {page}</span>
+            <button disabled={busy || !hasNext} onClick={() => void load(page + 1, query)}>Berikutnya</button>
+          </nav>
+        </>}
       </Panel>
       {detail && <Panel title={`Jejak ${detail.history.unit.serial ?? detail.history.unit.labelId}`}
         actions={<button type="button" onClick={() => setDetail(null)}>Tutup detail</button>}>
@@ -302,12 +316,18 @@ export function PackingHistory({ initialSearch }: { initialSearch: string }) {
           <div><dt>Referensi pengiriman</dt><dd>{detail.destination?.shippingReference ?? '—'}</dd></div>
         </dl>
         <ol className="unit-history-timeline">{[
-          ...detail.history.ngEvents.map((item) => ({ id: item.id, time: item.occurredAtUtc,
-            message: `NG ${item.stageCode} · ${item.defectName} · ${item.actorName}` })),
-          ...detail.history.reworkEvents.map((item) => ({ id: item.id, time: item.performedAtUtc,
-            message: `Rework ${item.attemptNo} · ${item.action} · ${item.actorName}` })),
-          ...(detail.history.okScan ? [{ id: 'ok', time: detail.history.okScan.occurredAtUtc,
-            message: `OK akhir · WO ${detail.history.okScan.workOrderTargetNumber}` }] : []),
+          ...detail.history.ngEvents.map((item) => ({
+            id: item.id, time: item.occurredAtUtc,
+            message: `NG ${item.stageCode} · ${item.defectName} · ${item.actorName}`
+          })),
+          ...detail.history.reworkEvents.map((item) => ({
+            id: item.id, time: item.performedAtUtc,
+            message: `Rework ${item.attemptNo} · ${item.action} · ${item.actorName}`
+          })),
+          ...(detail.history.okScan ? [{
+            id: 'ok', time: detail.history.okScan.occurredAtUtc,
+            message: `OK akhir · WO ${detail.history.okScan.workOrderTargetNumber}`
+          }] : []),
         ].sort((a, b) => a.time.localeCompare(b.time)).map((item) =>
           <li key={item.id}><time dateTime={item.time}>{timeFormat.format(new Date(item.time))} WIB</time><strong>{item.message}</strong></li>)}</ol>
       </Panel>}

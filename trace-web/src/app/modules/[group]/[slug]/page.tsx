@@ -6,8 +6,9 @@ import { ApiOfflineNotice } from '@/components/ui/ApiOfflineNotice';
 import { PackingHistory, PackingWorkspace } from '@/components/traceability/PackingWorkspace';
 import { ExportStudioWorkspace } from '@/components/traceability/ExportStudioWorkspace';
 import { getIsoDate, shiftIso } from '@/lib/datetime';
+import { getNavLabelBySlug } from '@/lib/navigation';
 import { LabelStockWorkspace } from '@/components/traceability/LabelStockWorkspace';
-import { NgReworkWorkspace } from '@/components/traceability/NgReworkWorkspace';
+import { NgReworkWorkspace, type NgWorkspaceView } from '@/components/traceability/NgReworkWorkspace';
 import { ScanWorkspace } from '@/components/traceability/ScanWorkspace';
 import { PERMISSIONS, getTraceSession, readOperatorContext } from '@/server/session';
 import {
@@ -30,6 +31,24 @@ interface ModulePageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
+const VALID_SLUGS = [
+  'scan-ng',
+  'rework',
+  'ok-akhir',
+  'scan',
+  'quarantine',
+  'database',
+  'reports',
+  'labels',
+  'packing',
+];
+
+const NG_VIEW_BY_SLUG: Record<'scan-ng' | 'rework' | 'ok-akhir', NgWorkspaceView> = {
+  'scan-ng': 'ng',
+  rework: 'rework',
+  'ok-akhir': 'ok',
+};
+
 function firstValue(value: string | string[] | undefined): string {
   if (Array.isArray(value)) return value[0] ?? '';
   return value ?? '';
@@ -45,9 +64,9 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
   const query = await searchParams;
 
   if (group !== 'traceability') notFound();
-  if (!['scan', 'database', 'reports', 'labels', 'quarantine', 'packing'].includes(slug)) {
-    notFound();
-  }
+  if (!VALID_SLUGS.includes(slug)) notFound();
+
+  if (slug === 'quarantine') redirect('/modules/traceability/scan-ng');
 
   const [session, config, health, context] = await Promise.all([
     getTraceSession(),
@@ -57,6 +76,8 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
   ]);
   const { profile, remote } = session;
   if (!profile.authenticated || remote?.mustChangePassword) redirect('/login');
+
+  if (slug === 'scan' && remote) redirect('/modules/traceability/ok-akhir');
 
   const shell = (children: ReactNode) => (
     <AppShell
@@ -70,7 +91,7 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     </AppShell>
   );
 
-  if (slug === 'scan' && !remote) {
+  if ((slug === 'scan' || slug === 'ok-akhir') && !remote) {
     if (!profile.permissions.includes(PERMISSIONS.write)) redirect('/');
     if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
     const snapshot = await getScanState(context);
@@ -82,12 +103,18 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     const kinds = (['inner', 'outer'] as const).filter((kind) =>
       session.remote?.permissions.includes(`scan.${kind}`));
     if (kinds.length === 0) redirect('/');
-    return shell(<PackingWorkspace production={session.production} kinds={kinds} />);
+    return shell(
+      <PackingWorkspace
+        production={session.production}
+        kinds={kinds}
+        title={getNavLabelBySlug('packing', 'Packing Inner & Outer')}
+      />,
+    );
   }
 
-  // Fase 3: layar karantina & rework — hak tulis scan/NG; tab mengikuti hak backend.
-  if (slug === 'quarantine' || slug === 'scan') {
-    const permission = slug === 'scan' ? 'scan.unit' : 'ng.record';
+  // Fase 3: layar Scan NG, Rework Selesai, dan OK Akhir sebagai menu mandiri.
+  if (slug === 'scan-ng' || slug === 'rework' || slug === 'ok-akhir') {
+    const permission = slug === 'ok-akhir' ? 'scan.unit' : 'ng.record';
     if (!profile.permissions.includes(permission)) redirect('/');
     if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
     const [summary, stations] = await Promise.all([
@@ -96,12 +123,14 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     ]);
     return shell(
       <NgReworkWorkspace
+        view={NG_VIEW_BY_SLUG[slug]}
+        pageTitle={getNavLabelBySlug(slug, slug)}
+        initialRef={firstValue(query.ref)}
         initialSummary={summary}
         initialStations={stations}
         contextVersion={session.production?.contextVersion ?? null}
         production={session.production}
         reworkActions={config.reworks}
-        initialTab={slug === 'scan' ? 'ok' : 'ng'}
       />,
     );
   }
@@ -113,7 +142,13 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     if (!canManage && !profile.permissions.includes(PERMISSIONS.history)) redirect('/');
     if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
     const stock = await getLabelSummary(context);
-    return shell(<LabelStockWorkspace initialSummary={stock} canManage={canManage} />);
+    return shell(
+      <LabelStockWorkspace
+        initialSummary={stock}
+        canManage={canManage}
+        title={getNavLabelBySlug('labels', 'Generate ID')}
+      />,
+    );
   }
 
   // Fase 1: seluruh layar baca-data menuntut sesi login + hak riwayat dari backend.
@@ -122,7 +157,12 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
 
   if (slug === 'database') {
     if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
-    return shell(<PackingHistory initialSearch={firstValue(query.search)} />);
+    return shell(
+      <PackingHistory
+        initialSearch={firstValue(query.search)}
+        title={getNavLabelBySlug('database', 'Riwayat Unit')}
+      />,
+    );
   }
 
   if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
@@ -137,7 +177,7 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
       initialData={data}
       initialDate={reportDate}
       initialSummary={summary}
-      title={config.uiReportTitle}
+      title={getNavLabelBySlug('reports', 'Laporan Harian')}
       companyName={config.companyName}
       templates={config.exportTemplates}
     />,

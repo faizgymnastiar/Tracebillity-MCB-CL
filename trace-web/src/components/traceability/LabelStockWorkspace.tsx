@@ -31,6 +31,7 @@ interface LabelStockWorkspaceProps {
   initialSummary: LabelStockSummary;
   /** Hak print.manage dari backend; layar tetap memanggil API agar penolakan terjadi di server. */
   canManage: boolean;
+  title?: string;
 }
 
 interface BatchFilters {
@@ -114,7 +115,11 @@ function countChip(label: string, count: number): string {
  * Column identitas CSV dan kontrak payload dibuat di backend; layar ini hanya
  * memanggil /api/v1/labels/** sehingga penolakan hak akses tetap terbukti di server.
  */
-export function LabelStockWorkspace({ initialSummary, canManage }: LabelStockWorkspaceProps) {
+export function LabelStockWorkspace({
+  initialSummary,
+  canManage,
+  title = 'Generate ID',
+}: LabelStockWorkspaceProps) {
   const [tab, setTab] = useState<TabKey>(canManage ? 'generate' : 'batches');
   const [summary, setSummary] = useState<LabelStockSummary>(initialSummary);
   const [error, setError] = useState('');
@@ -639,7 +644,7 @@ export function LabelStockWorkspace({ initialSummary, canManage }: LabelStockWor
     <>
       <PageHeader
         eyebrow="TRACEABILITY • STOK LABEL QR NG"
-        title="Generate ID & Pencetakan Label"
+        title={title}
         description={
           `Stok label internal lintas WO: ${formatNumber(summary.availableStock)} tersedia dari `
           + `${formatNumber(summary.totalLabels)} ID terbit. Satu ID hanya boleh terikat satu unit.`

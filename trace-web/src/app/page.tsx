@@ -5,7 +5,7 @@ import { ProductionDesk } from '@/components/traceability/ProductionDesk';
 import { AdminProductionDashboard } from '@/components/traceability/AdminProductionDashboard';
 import { PageHeader, Panel } from '@/components/ui/SharedUi';
 import { Icon, type IconName } from '@/components/ui/Icon';
-import { NAVIGATION_GROUPS } from '@/lib/navigation';
+import { NAVIGATION_GROUPS, getNavLabelBySlug } from '@/lib/navigation';
 import { getDailySummary, getHealth, getPublicConfig } from '@/server/trace-backend';
 import { formatDateDisplay, formatNumber } from '@/lib/formatters';
 import { PERMISSIONS, getTraceSession } from '@/server/session';
@@ -32,7 +32,7 @@ export default async function HomePage({ searchParams }: {
     <AppShell profile={profile} companyName={config.companyName} subtitle={config.subtitle}
       logoDataUrl={config.logoDataUrl} health={health}>
       <div className="control-room">
-        <PageHeader eyebrow="Traceability" title={showAdminReport ? 'Dashboard Produksi' : config.heroTitle}
+        <PageHeader eyebrow="Traceability" title={getNavLabelBySlug('home', 'Control Room')}
           description={`Halo, ${profile.fullName}. ${profile.roles.join(' · ')}`} />
         {showAdminReport && <AdminProductionDashboard query={await searchParams} />}
         {profile.permissions.includes(PERMISSIONS.write) && <ProductionDesk />}

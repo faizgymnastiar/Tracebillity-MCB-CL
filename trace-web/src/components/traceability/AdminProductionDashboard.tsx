@@ -49,7 +49,7 @@ export async function AdminProductionDashboard({ query }: { query: Search }) {
         </select></label>
         <label>Work order<input name="wo" placeholder="Nomor WO" defaultValue={filters.wo} /></label>
         <button className="btn-primary">Terapkan filter</button>
-        <Link href="/">Reset</Link>
+        <Link href="/" className="btn-secondary">Reset</Link>
       </form>
       <form method="get" action="/modules/traceability/database" className="admin-report-filters admin-trace-search">
         <label>Telusuri serial<input name="search" placeholder="Ketik atau pindai serial" required /></label>
