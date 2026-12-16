@@ -245,8 +245,23 @@ public sealed class LabelStockService : ILabelStockService
                 $"Kunci idempotensi maksimal {MaxIdempotencyKeyLength} karakter.");
         }
 
+        var pole = string.Empty;
+        if (canonical == StockLabelRules.Ng)
+        {
+            if (!string.IsNullOrWhiteSpace(input.Pole))
+                throw FoundationErrors.BadRequest("LABEL_POLE", "Label NG tidak memakai pilihan pole.");
+        }
+        else
+        {
+            pole = StockLabelRules.NormalizePole(input.Pole)
+                ?? throw FoundationErrors.BadRequest("LABEL_POLE",
+                    $"Pilih pole (1P / 3P) untuk label {canonical}; QR 1 Pole dan 3 Pole dibedakan.");
+            if (!_store.IsActivePole(pole))
+                throw FoundationErrors.BadRequest("LABEL_POLE", $"Pole {pole} tidak aktif di Master Produksi.");
+        }
+
         var note = TrimNote(input.Note);
-        var requestHash = BuildRequestHash(canonical, quantity, note);
+        var requestHash = BuildRequestHash(canonical + (pole.Length > 0 ? ":" + pole : ""), quantity, note);
 
         AssertSequenceSafe(canonical);
 
@@ -254,7 +269,7 @@ public sealed class LabelStockService : ILabelStockService
         try
         {
             allocation = _store.Allocate(canonical, quantity, note, idempotencyKey, requestHash,
-                caller.AccountId, DisplayActor(caller));
+                caller.AccountId, DisplayActor(caller), pole);
         }
         catch (SequenceReuseDetectedException exception)
         {
@@ -664,6 +679,7 @@ public sealed class LabelStockService : ILabelStockService
         FirstSeq = record.FirstSeq,
         LastSeq = record.LastSeq,
         Note = record.Note,
+        PoleCode = record.PoleCode,
         CreatedByAccountId = record.CreatedByAccountId,
         CreatedByName = record.CreatedByName,
         CreatedAtUtc = record.CreatedAtUtc,

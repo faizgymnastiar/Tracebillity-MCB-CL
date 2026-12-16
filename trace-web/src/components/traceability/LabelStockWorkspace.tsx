@@ -91,13 +91,13 @@ const NAMESPACE_META: Record<LabelNamespace, NamespaceMeta> = {
     eyebrow: 'TRACEABILITY • STOK LABEL QR INNER BOX',
     subtitle: 'QR kemasan inner box terpisah (sinkron otomatis dengan Packing Inner)',
     sampleId: 'INNER-000001',
-    samplePayload: 'INNER:000001',
+    samplePayload: 'INNER:1P:000001',
     sampleBatch: 'LB-INNER-000001',
     boundColumnLabel: 'Terikat WO / Outer',
     boundKpiLabel: 'Terpakai Inner',
     boundKpiMeta: 'Terikat box pada Packing Inner',
     notePlaceholder: 'mis. stok label inner box, maks. 200 karakter',
-    regexHint: '^INNER:\\d{6,}$',
+    regexHint: '^INNER:(1P|3P):\\d{6,}$',
   },
   OUTER: {
     key: 'OUTER',
@@ -106,13 +106,13 @@ const NAMESPACE_META: Record<LabelNamespace, NamespaceMeta> = {
     eyebrow: 'TRACEABILITY • STOK LABEL QR OUTER BOX',
     subtitle: 'QR kemasan outer box terpisah (sinkron otomatis dengan Packing Outer)',
     sampleId: 'OUTER-000001',
-    samplePayload: 'OUTER:000001',
+    samplePayload: 'OUTER:1P:000001',
     sampleBatch: 'LB-OUTER-000001',
     boundColumnLabel: 'Terikat WO',
     boundKpiLabel: 'Terpakai Outer',
     boundKpiMeta: 'Terikat karton pada Packing Outer',
     notePlaceholder: 'mis. stok label outer box, maks. 200 karakter',
-    regexHint: '^OUTER:\\d{6,}$',
+    regexHint: '^OUTER:(1P|3P):\\d{6,}$',
   },
 };
 
@@ -192,6 +192,7 @@ export function LabelStockWorkspace({
 
   const [quantity, setQuantity] = useState('50');
   const [note, setNote] = useState('');
+  const [pole, setPole] = useState<'1P' | '3P'>('1P');
   const [idempotencyKey, setIdempotencyKey] = useState(() => makeIdempotencyKey(`GEN-${initialNamespace}`));
   const pendingPrint = useRef<{ signature: string; key: string } | null>(null);
   const [generated, setGenerated] = useState<GenerateBatchResult | null>(null);
@@ -305,6 +306,15 @@ export function LabelStockWorkspace({
   }, []);
 
   useEffect(() => {
+    if (!detail) return undefined;
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setDetail(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [detail]);
+
+  useEffect(() => {
     const emptyBatch = { search: '', from: '', to: '' };
     const emptyJob = { batchId: '', status: '', from: '', to: '' };
     setBatchFilters(emptyBatch);
@@ -350,6 +360,7 @@ export function LabelStockWorkspace({
         body: JSON.stringify({
           namespace: activeNs,
           quantity: Number.parseInt(quantity, 10),
+          ...(activeNs === 'NG' ? {} : { pole }),
           note,
           idempotencyKey,
         }),
@@ -555,6 +566,7 @@ export function LabelStockWorkspace({
   };
 
   const pickJob = (job: PrintJobInfo): void => {
+    setDetail(null);
     setActiveJob(job);
     setConfirmStatus('CONFIRMED');
     setConfirmCount('');
@@ -574,7 +586,15 @@ export function LabelStockWorkspace({
       label: 'Batch',
       defaultWidth: 152,
       render: (row) => (
-        <button type="button" className="mono" style={{ fontWeight: 600 }} onClick={() => void openBatch(row.id)}>
+        <button
+          type="button"
+          className="mono"
+          style={{ fontWeight: 600 }}
+          onClick={(event) => {
+            event.stopPropagation();
+            void openBatch(row.id);
+          }}
+        >
           {row.id}
         </button>
       ),
@@ -599,6 +619,7 @@ export function LabelStockWorkspace({
       render: (row) => (
         <span className="mono">
           {row.namespace}-{String(row.firstSeq).padStart(6, '0')} … {row.namespace}-{String(row.lastSeq).padStart(6, '0')}
+          {row.poleCode ? <> <StatusBadge tone="info">{row.poleCode}</StatusBadge></> : null}
         </span>
       ),
     },
@@ -892,6 +913,25 @@ export function LabelStockWorkspace({
                   : ' Setiap ID NG yang dipindai di halaman Scan NG otomatis berubah dari AVAILABLE menjadi BOUND.'}
               </p>
               <form onSubmit={submitGenerate} className="form-grid">
+                {activeNs !== 'NG' ? (
+                  <label style={{ gridColumn: '1 / -1' }}>
+                    Jenis QR (pole)
+                    <select
+                      value={pole}
+                      onChange={(event) => {
+                        setPole(event.target.value as '1P' | '3P');
+                        setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`));
+                      }}
+                    >
+                      <option value="1P">1 Pole — {activeNs}:1P:000001</option>
+                      <option value="3P">3 Pole — {activeNs}:3P:000001</option>
+                    </select>
+                    <span className="helper">
+                      Pole tertanam di isi QR; Packing menolak QR pole yang tidak sesuai sesi produksi.
+                      Cetak USB menempelkan QR saja ke stiker {activeNs === 'INNER' ? 'Inner 75 × 75 mm' : 'Outer 130 × 50 mm'}.
+                    </span>
+                  </label>
+                ) : null}
                 <label>
                   Jumlah label ({nsMeta.shortLabel})
                   <input
@@ -951,12 +991,9 @@ export function LabelStockWorkspace({
                     </StatusBadge>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTab('batches');
-                        void openBatch(generated.batch.id);
-                      }}
+                      onClick={() => void openBatch(generated.batch.id)}
                     >
-                      Buka rincian
+                      Lihat daftar ID (popup)
                     </button>
                   </div>
                 }
@@ -1134,10 +1171,12 @@ export function LabelStockWorkspace({
             rowKey={(row) => row.id}
             storageKey={`label-batches-${activeNs}`}
             title={`Daftar batch & stok — ${nsMeta.label}`}
+            onRowClick={(row) => void openBatch(row.id)}
             helper={
               detailBusy
                 ? 'Memuat rincian batch…'
-                : `${formatNumber(batches?.items.length ?? 0)} dari ${formatNumber(batches?.total ?? 0)} batch ${nsMeta.shortLabel} pada halaman ini.`
+                : `${formatNumber(batches?.items.length ?? 0)} dari ${formatNumber(batches?.total ?? 0)} `
+                  + `batch ${nsMeta.shortLabel} (klik baris untuk membuka popup daftar ID).`
             }
             pageSizeOptions={[25, 50, 100]}
             initialPageSize={25}
@@ -1175,129 +1214,6 @@ export function LabelStockWorkspace({
             <EmptyState>
               Belum ada batch untuk {nsMeta.label}. Gunakan tab Generate ID ({nsMeta.shortLabel}) untuk menerbitkan stok pertama.
             </EmptyState>
-          ) : null}
-
-          {detail ? (
-            <Panel
-              title={`Rincian batch ${detail.batch.id} (${detail.batch.namespace})`}
-              actions={
-                <div className="panel-actions">
-                  <StatusBadge tone="ok">{countChip('stok', detail.batch.availableCount)}</StatusBadge>
-                  <StatusBadge tone="info">{countChip('terpakai', detail.batch.boundCount)}</StatusBadge>
-                  <StatusBadge tone="neutral">{detail.printJobs.length} job cetak</StatusBadge>
-                  <a
-                    className="label-preview-action"
-                    href={`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Pratinjau batch
-                  </a>
-                  {canManage ? (
-                    <a
-                      className="label-preview-action label-preview-action-primary"
-                      href={
-                        `/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&print=1`
-                        + (selected.length > 0 && selected.length !== detail.batch.quantity
-                          ? `&selected=${selected.map(encodeURIComponent).join(',')}`
-                          : '')
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(event) => {
-                        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                        const preview = window.open(
-                          event.currentTarget.href,
-                          'labelPrintPreview',
-                          'popup,width=1020,height=760',
-                        );
-                        if (preview) {
-                          event.preventDefault();
-                          preview.focus();
-                        }
-                      }}
-                    >
-                      <Icon name="print" size={14} />{' '}
-                      {selected.length ? `Cetak USB (${selected.length} label)` : 'Cetak USB (seluruh batch)'}
-                    </a>
-                  ) : null}
-                  <button type="button" onClick={() => setDetail(null)}>Tutup</button>
-                </div>
-              }
-            >
-              <p className="helper" style={{ marginTop: 0 }}>
-                Dibuat oleh {detail.batch.createdByName} • {formatWibDateTime(detail.batch.createdAtUtc)}
-                {detail.batch.note ? ` • ${detail.batch.note}` : ''}
-              </p>
-              <DataTable
-                columns={labelColumns}
-                rows={detail.labels}
-                rowKey={(row) => row.id}
-                storageKey={`label-detail-${activeNs}`}
-                title={`ID & payload ${nsMeta.label}`}
-                helper="Centang label untuk mencetak sebagian; kosongkan seluruh centang untuk mencetak satu batch penuh."
-                pageSizeOptions={[25, 50, 100, 250]}
-                initialPageSize={50}
-                toolbar={
-                  <div className="panel-actions">
-                    <span className="helper">{selected.length} label terpilih</span>
-                    <button
-                      type="button"
-                      disabled={busy || !canManage}
-                      onClick={() => void createJob(detail.batch.id, selected)}
-                    >
-                      <Icon name="print" size={14} /> Buat job cetak CSV
-                    </button>
-                    {summary.usbPrintEnabled ? (
-                      <button
-                        type="button"
-                        disabled={busy || !canManage}
-                        onClick={() => void createJob(detail.batch.id, selected, 'DIRECT_PRINTER')}
-                      >
-                        <Icon name="print" size={14} /> Job USB tanpa dialog
-                      </button>
-                    ) : null}
-                    <button type="button" disabled={busy} onClick={() => setSelected(detail.labels.map((row) => row.id))}>
-                      Pilih semua
-                    </button>
-                    <button type="button" disabled={busy} onClick={() => setSelected([])}>
-                      Kosongkan
-                    </button>
-                  </div>
-                }
-              />
-              {detail.printJobs.length === 0 ? (
-                <EmptyState>Batch ini belum pernah dibuat job cetaknya.</EmptyState>
-              ) : (
-                <div className="list">
-                  {detail.printJobs.map((job) => (
-                    <div className="list-row" key={job.id}>
-                      <div>
-                        <b>{job.kind === 'REPRINT' ? 'Cetak ulang' : 'Cetak pertama'} — {job.quantity} label</b>
-                        <p className="mono">{job.exportFilename ?? 'tanpa berkas'}</p>
-                        <span className="helper">
-                          {job.requestedByName} • {formatWibDateTime(job.requestedAtUtc)}
-                          {job.confirmedAtUtc ? ` • dicatat ${formatWibDateTime(job.confirmedAtUtc)}` : ''}
-                        </span>
-                      </div>
-                      <div className="list-tail">
-                        <StatusBadge tone={jobTone(job.status)}>{job.status}</StatusBadge>
-                        <a
-                          href={`/api/v1/labels/print-jobs/${encodeURIComponent(job.id)}/export`}
-                          className="hero-button ghost"
-                          style={{ padding: '4px 10px', borderColor: '#cbd5e1', color: '#161b41' }}
-                        >
-                          <Icon name="download" size={13} /> CSV
-                        </a>
-                        <button type="button" onClick={() => pickJob(job)}>
-                          {job.status === 'CONFIRMED' ? 'Buka rincian' : 'Catat hasil'}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Panel>
           ) : null}
         </div>
       ) : null}
@@ -1622,6 +1538,175 @@ export function LabelStockWorkspace({
             )}
           </Panel>
         </section>
+      ) : null}
+
+      {detail || detailBusy ? (
+        <div
+          className="ltn-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={detail ? `Rincian batch ${detail.batch.id}` : 'Memuat rincian batch'}
+          onClick={() => {
+            if (!detailBusy) setDetail(null);
+          }}
+        >
+          <div
+            className="ltn-modal-card ltn-modal-wide"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="dialog-head" style={{ flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h2>
+                  {detail
+                    ? `Rincian batch ${detail.batch.id} (${detail.batch.namespace})`
+                    : 'Memuat rincian batch…'}
+                </h2>
+                {detail ? (
+                  <span className="helper">
+                    Dibuat oleh {detail.batch.createdByName} • {formatWibDateTime(detail.batch.createdAtUtc)}
+                    {detail.batch.poleCode ? ` • Pole ${detail.batch.poleCode}` : ''}
+                    {detail.batch.note ? ` • ${detail.batch.note}` : ''}
+                  </span>
+                ) : null}
+              </div>
+              <div className="panel-actions">
+                {detail ? (
+                  <>
+                    <StatusBadge tone="ok">{countChip('stok', detail.batch.availableCount)}</StatusBadge>
+                    <StatusBadge tone="info">{countChip('terpakai', detail.batch.boundCount)}</StatusBadge>
+                    <StatusBadge tone="neutral">{detail.printJobs.length} job cetak</StatusBadge>
+                    <a
+                      className="label-preview-action"
+                      href={`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Pratinjau batch
+                    </a>
+                    {canManage ? (
+                      <a
+                        className="label-preview-action label-preview-action-primary"
+                        href={
+                          `/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&print=1`
+                          + (selected.length > 0 && selected.length !== detail.batch.quantity
+                            ? `&selected=${selected.map(encodeURIComponent).join(',')}`
+                            : '')
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(event) => {
+                          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                          const preview = window.open(
+                            event.currentTarget.href,
+                            'labelPrintPreview',
+                            'popup,width=1020,height=760',
+                          );
+                          if (preview) {
+                            event.preventDefault();
+                            preview.focus();
+                          }
+                        }}
+                      >
+                        <Icon name="print" size={14} />{' '}
+                        {selected.length ? `Cetak USB (${selected.length} label)` : 'Cetak USB (seluruh batch)'}
+                      </a>
+                    ) : null}
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setDetail(null)}
+                  disabled={detailBusy}
+                  aria-label="Tutup popup rincian batch"
+                >
+                  <Icon name="close" size={14} /> Tutup
+                </button>
+              </div>
+            </div>
+
+            {detailBusy && !detail ? (
+              <EmptyState>Memuat daftar ID & payload pada batch…</EmptyState>
+            ) : detail ? (
+              <div className="stack">
+                <DataTable
+                  columns={labelColumns}
+                  rows={detail.labels}
+                  rowKey={(row) => row.id}
+                  storageKey={`label-detail-${detail.batch.namespace}`}
+                  title={`Daftar ID & payload (${detail.batch.namespace})`}
+                  helper="Centang label untuk mencetak sebagian; kosongkan seluruh centang untuk mencetak satu batch penuh."
+                  pageSizeOptions={[25, 50, 100, 250]}
+                  initialPageSize={50}
+                  toolbar={
+                    <div className="panel-actions">
+                      <span className="helper">{selected.length} label terpilih</span>
+                      <button
+                        type="button"
+                        disabled={busy || !canManage}
+                        onClick={() => void createJob(detail.batch.id, selected)}
+                      >
+                        <Icon name="print" size={14} /> Buat job cetak CSV
+                      </button>
+                      {summary.usbPrintEnabled ? (
+                        <button
+                          type="button"
+                          disabled={busy || !canManage}
+                          onClick={() => void createJob(detail.batch.id, selected, 'DIRECT_PRINTER')}
+                        >
+                          <Icon name="print" size={14} /> Job USB tanpa dialog
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setSelected(detail.labels.map((row) => row.id))}
+                      >
+                        Pilih semua
+                      </button>
+                      <button type="button" disabled={busy} onClick={() => setSelected([])}>
+                        Kosongkan
+                      </button>
+                    </div>
+                  }
+                />
+
+                {detail.printJobs.length === 0 ? (
+                  <EmptyState>Batch ini belum pernah dibuat job cetaknya.</EmptyState>
+                ) : (
+                  <Panel title="Riwayat job cetak batch ini">
+                    <div className="list">
+                      {detail.printJobs.map((job) => (
+                        <div className="list-row" key={job.id}>
+                          <div>
+                            <b>{job.kind === 'REPRINT' ? 'Cetak ulang' : 'Cetak pertama'} — {job.quantity} label</b>
+                            <p className="mono">{job.exportFilename ?? 'tanpa berkas'}</p>
+                            <span className="helper">
+                              {job.requestedByName} • {formatWibDateTime(job.requestedAtUtc)}
+                              {job.confirmedAtUtc ? ` • dicatat ${formatWibDateTime(job.confirmedAtUtc)}` : ''}
+                            </span>
+                          </div>
+                          <div className="list-tail">
+                            <StatusBadge tone={jobTone(job.status)}>{job.status}</StatusBadge>
+                            <a
+                              href={`/api/v1/labels/print-jobs/${encodeURIComponent(job.id)}/export`}
+                              className="hero-button ghost"
+                              style={{ padding: '4px 10px', borderColor: '#cbd5e1', color: '#161b41' }}
+                            >
+                              <Icon name="download" size={13} /> CSV
+                            </a>
+                            <button type="button" onClick={() => pickJob(job)}>
+                              {job.status === 'CONFIRMED' ? 'Buka rincian' : 'Catat hasil'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </Panel>
+                )}
+              </div>
+            ) : null}
+          </div>
+        </div>
       ) : null}
     </>
   );

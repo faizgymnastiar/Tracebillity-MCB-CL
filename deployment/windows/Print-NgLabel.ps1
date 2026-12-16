@@ -11,6 +11,11 @@ param(
     [ValidateRange(10, 300)][decimal]$MediaWidthMm = 95,
     [ValidateRange(0, 20)][decimal]$VerticalGapMm = 3,
     [switch]$ArgoxRaw,
+    # Kalibrasi posisi QR pada stiker template INNER/OUTER (geser kanan/bawah = positif).
+    [ValidateRange(-10, 10)][decimal]$BoxQrOffsetXMm = 0,
+    [ValidateRange(-10, 10)][decimal]$BoxQrOffsetYMm = 0,
+    # Folder gambar stiker box: inner-1p.jpg, inner-3p.jpg, outer-1p.jpg, outer-3p.jpg.
+    [string]$TemplateDir = (Join-Path $PSScriptRoot 'templates'),
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{32}$')][string]$JobId,
     [Parameter(Mandatory)][pscredential]$Credential
 )
@@ -34,8 +39,9 @@ if ($ArgoxRaw) {
         $document.Dispose()
         throw 'Gunakan antrean Argox X-3200 PPLB untuk mode RAW.'
     }
-    Add-Type -Path (Join-Path $PSScriptRoot 'ArgoxPplb.cs')
 }
+# Dipakai jalur RAW dan juga stiker template INNER/OUTER di jalur driver Windows.
+Add-Type -Path (Join-Path $PSScriptRoot 'ArgoxPplb.cs') -ReferencedAssemblies System.Drawing
 
 $width = [double]$WidthMm * 100 / 25.4
 $height = [double]$HeightMm * 100 / 25.4
@@ -61,7 +67,73 @@ try {
     $login.Clear()
     $job = Invoke-RestMethod "$route/claim" -Method Post -WebSession $authSession
     $state = 'UNKNOWN'
+    # Stiker box di kertas polos: seluruh template JPG (templates\inner-1p.jpg, dst.) dicetak, lalu
+    # QR ditempel di kotak kosong template. Ukuran (mm): Inner 75 x 75 (QR kiri bawah),
+    # Outer 130 x 50 (QR tengah bawah). Posisi QR sama untuk 1P & 3P.
+    $boxTemplates = @{
+        INNER = @{ Width = 75.0; Height = 75.0; QrLeft = 6.0; QrTop = 61.5; QrSize = 12.0 }
+        OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 67.8; QrTop = 37.5; QrSize = 10.0 }
+    }
+    $template = $boxTemplates[[string]$job.namespace]
     try {
+        if ($template) {
+            $imagePath = Join-Path $TemplateDir ("{0}-{1}.jpg" -f ([string]$job.namespace).ToLower(), ([string]$job.pole).ToLower())
+            if (!$job.pole -or !(Test-Path -LiteralPath $imagePath)) {
+                $state = 'FAILED'
+                throw "Template stiker untuk $($job.namespace) pole '$($job.pole)' tidak ditemukan ($imagePath). Label tanpa pole harus di-generate ulang dengan pilihan 1P/3P."
+            }
+            $qrLeft = $template.QrLeft + [double]$BoxQrOffsetXMm
+            $qrTop = $template.QrTop + [double]$BoxQrOffsetYMm
+            $document.DocumentName = "Trace $($job.namespace) $($job.pole) $JobId"
+            if ($ArgoxRaw) {
+                $ids = [System.Collections.Generic.List[string]]::new()
+                $matrices = [System.Collections.Generic.List[string[]]]::new()
+                foreach ($item in $job.pages) {
+                    $ids.Add([string]$item.id)
+                    $matrices.Add([string[]]$item.rows)
+                }
+                $data = [ArgoxPplb]::BuildTemplate($imagePath, $ids.ToArray(), $matrices.ToArray(), $template.Width,
+                    $template.Height, $VerticalGapMm, $qrLeft, $qrTop, $template.QrSize)
+                [ArgoxPplb]::Send($PrinterName, $document.DocumentName, $data)
+                $state = 'SPOOLED'
+                return
+            }
+            # Jalur driver Windows: susun gambar 300 dpi per label, lalu cetak memenuhi halaman.
+            $dpmm = 300 / 25.4
+            $dotsW = [int][Math]::Round($template.Width * $dpmm)
+            $dotsH = [int][Math]::Round($template.Height * $dpmm)
+            $background = [ArgoxPplb]::LoadTemplate($imagePath, $dotsW, $dotsH)
+            $boxWidth = $template.Width * 100 / 25.4
+            $boxHeight = $template.Height * 100 / 25.4
+            $document.DefaultPageSettings.PaperSize = New-Object System.Drawing.Printing.PaperSize(
+                "Trace $($job.namespace) Box", ([int][Math]::Round($boxWidth)), ([int][Math]::Round($boxHeight)))
+            $boxDraw = {
+                param($sender, $eventArgs)
+                $pageBounds = $eventArgs.PageBounds
+                if ($eventArgs.PageSettings.Landscape -or
+                    [Math]::Abs($pageBounds.Width - $boxWidth) -gt 2 -or
+                    [Math]::Abs($pageBounds.Height - $boxHeight) -gt 2) {
+                    $eventArgs.Cancel = $true
+                    throw "Driver mengubah ukuran atau orientasi media. Atur stock $($template.Width) x $($template.Height) mm tanpa rotasi pada Printing Preferences ARGOX."
+                }
+                $graphics = $eventArgs.Graphics
+                $graphics.TranslateTransform(-$eventArgs.PageSettings.HardMarginX, -$eventArgs.PageSettings.HardMarginY)
+                $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+                $canvas = $background.Clone()
+                [ArgoxPplb]::StampQr($canvas, [string[]]$job.pages[$progress.Index].rows,
+                    [int][Math]::Round($qrLeft * $dpmm), [int][Math]::Round($qrTop * $dpmm),
+                    [int][Math]::Round($template.QrSize * $dpmm))
+                $bitmap = [ArgoxPplb]::ToBitmap($canvas)
+                try { $graphics.DrawImage($bitmap, 0, 0, [single]$boxWidth, [single]$boxHeight) }
+                finally { $bitmap.Dispose() }
+                $progress.Index++
+                $eventArgs.HasMorePages = $progress.Index -lt $job.pages.Count
+            }.GetNewClosure()
+            $document.add_PrintPage($boxDraw)
+            $document.Print()
+            $state = 'SPOOLED'
+            return
+        }
         if ($ArgoxRaw) {
             $ids = [System.Collections.Generic.List[string]]::new()
             $matrices = [System.Collections.Generic.List[string[]]]::new()

@@ -58,6 +58,100 @@ public static class ArgoxPplb
         }
     }
 
+    /// <summary>
+    /// Stiker box INNER/OUTER di kertas polos: seluruh gambar template (JPG) dicetak, lalu QR
+    /// ditempel di kotak kosong template. Satu stiker per label.
+    /// </summary>
+    public static byte[] BuildTemplate(string imagePath, string[] ids, string[][] matrices, double labelWidth,
+        double labelHeight, double verticalGap, double qrLeft, double qrTop, double qrSize)
+    {
+        if (ids.Length == 0 || ids.Length != matrices.Length)
+            throw new ArgumentException("Daftar label USB tidak lengkap.");
+        if (qrLeft < 0 || qrTop < 0 || qrLeft + qrSize > labelWidth || qrTop + qrSize > labelHeight)
+            throw new ArgumentException("Posisi QR berada di luar stiker.");
+
+        int width = Dots(labelWidth), height = Dots(labelHeight);
+        bool[,] background = LoadTemplate(imagePath, width, height);
+        int rowBytes = (width + 7) / 8;
+        using (var stream = new MemoryStream())
+        {
+            Write(stream, "\nq" + width + "\nQ" + height + "," + Dots(verticalGap) + "\nZT\n");
+            for (int index = 0; index < ids.Length; index++)
+            {
+                if (!Regex.IsMatch(ids[index], @"\A(INNER|OUTER)-[0-9]{6,}\z"))
+                    throw new ArgumentException("ID label box tidak valid.");
+                bool[,] dark = (bool[,])background.Clone();
+                StampQr(dark, matrices[index], Dots(qrLeft), Dots(qrTop), Dots(qrSize));
+                byte[] raster = new byte[rowBytes * height];
+                for (int y = 0; y < height; y++)
+                    for (int x = 0; x < rowBytes * 8; x++)
+                        if (x >= width || !dark[y, x])
+                            raster[y * rowBytes + x / 8] |= (byte)(128 >> (x % 8));
+                Write(stream, "N\nGW0,0," + rowBytes + "," + height + ",");
+                stream.Write(raster, 0, raster.Length);
+                Write(stream, "\nP1\n");
+            }
+            return stream.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Skala JPG ke ukuran stiker (titik printer) dan ubah ke hitam-putih. Tanda merah pada
+    /// template (kotak posisi QR) dianggap putih agar tidak ikut tercetak.
+    /// </summary>
+    public static bool[,] LoadTemplate(string imagePath, int width, int height)
+    {
+        var dark = new bool[height, width];
+        using (var source = new System.Drawing.Bitmap(imagePath))
+        using (var scaled = new System.Drawing.Bitmap(width, height))
+        {
+            using (var g = System.Drawing.Graphics.FromImage(scaled))
+            {
+                g.Clear(System.Drawing.Color.White);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(source, 0, 0, width, height);
+            }
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    var c = scaled.GetPixel(x, y);
+                    bool reddish = c.R > 150 && c.R - Math.Max(c.G, c.B) > 60;
+                    dark[y, x] = !reddish && (c.R * 299 + c.G * 587 + c.B * 114) / 1000 < 150;
+                }
+        }
+        return dark;
+    }
+
+    /// <summary>Gambar QR (dengan latar putih) ke kanvas hitam-putih pada posisi titik printer.</summary>
+    public static void StampQr(bool[,] dark, string[] matrix, int left, int top, int size)
+    {
+        int cell = matrix.Length > 0 ? size / matrix.Length : 0;
+        if (cell < 2) throw new ArgumentException("Matriks QR terlalu besar untuk kotak QR.");
+        int side = matrix.Length * cell;
+        int offset = (size - side) / 2;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                int my = (y - offset) / cell, mx = (x - offset) / cell;
+                bool inside = y >= offset && x >= offset && my < matrix.Length && mx < matrix.Length;
+                if (inside && matrix[my].Length != matrix.Length)
+                    throw new ArgumentException("Matriks QR harus persegi.");
+                dark[top + y, left + x] = inside && matrix[my][mx] == '1';
+            }
+    }
+
+    /// <summary>Kanvas hitam-putih → Bitmap, untuk jalur cetak lewat driver Windows.</summary>
+    public static System.Drawing.Bitmap ToBitmap(bool[,] dark)
+    {
+        int height = dark.GetLength(0), width = dark.GetLength(1);
+        var bitmap = new System.Drawing.Bitmap(width, height);
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+                bitmap.SetPixel(x, y, dark[y, x] ? System.Drawing.Color.Black : System.Drawing.Color.White);
+        bitmap.SetResolution((float)(DotsPerMm * 25.4), (float)(DotsPerMm * 25.4));
+        return bitmap;
+    }
+
     private static int Dots(double mm) { return (int)Math.Round(mm * DotsPerMm); }
 
     private static void Write(Stream stream, string text)

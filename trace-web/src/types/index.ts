@@ -594,6 +594,8 @@ export interface LabelBatchInfo {
   firstSeq: number;
   lastSeq: number;
   note: string;
+  /** Pole label box (1P/3P); kosong untuk NG dan batch lama. */
+  poleCode?: string;
   createdByAccountId: string;
   createdByName: string;
   createdAtUtc: string;

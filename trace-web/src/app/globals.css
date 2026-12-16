@@ -634,6 +634,11 @@ table.erp-adjustable-grid {
   box-shadow: 0 20px 60px rgba(22, 27, 65, 0.3);
 }
 
+.ltn-modal-card.ltn-modal-wide {
+  width: min(1100px, 96vw);
+  max-height: 90vh;
+}
+
 .dialog-head {
   display: flex;
   align-items: center;

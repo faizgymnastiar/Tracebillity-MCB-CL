@@ -34,6 +34,9 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
             member = NormalizeBoxQr(member, "INNER");
         }
 
+        EnsurePoleMatches(qr, context.PoleCode);
+        if (kind == "OUTER" && !string.IsNullOrWhiteSpace(member)) EnsurePoleMatches(member, context.PoleCode);
+
         if (context.ActiveWorkOrderNumber is not { } wo)
             throw FoundationErrors.Conflict("NO_ACTIVE_WO", "Pilih WO aktif.");
 
@@ -75,8 +78,8 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                 }
 
                 var nextQr = Sql.ScalarText(connection,
-                    "SELECT payload FROM ng_labels WHERE namespace = @kind AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
-                    ("@kind", kind));
+                    "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = @kind AND l.status = 'AVAILABLE' AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;",
+                    ("@kind", kind), ("@pole", StockLabelRules.PoleOf(qr)));
                 if (nextQr is not null && !string.Equals(nextQr, qr, StringComparison.Ordinal))
                 {
                     throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
@@ -326,6 +329,16 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
             """, ("@boundRef", $"WO {box.Wo} → {box.Qr}"), ("@qr", qr));
     }
 
+    /// <summary>QR box berpole (INNER:3P:...) hanya sah untuk sesi produksi dengan pole yang sama.</summary>
+    private static void EnsurePoleMatches(string qr, string? sessionPole)
+    {
+        var labelPole = StockLabelRules.PoleOf(qr);
+        if (labelPole.Length > 0 && !string.IsNullOrEmpty(sessionPole) &&
+            !string.Equals(labelPole, sessionPole, StringComparison.OrdinalIgnoreCase))
+            throw FoundationErrors.BadRequest("QR_POLE_MISMATCH",
+                $"QR {qr} untuk {labelPole}, sedangkan sesi produksi aktif adalah {sessionPole}.");
+    }
+
     private static void EnsureUnassigned(string? existing)
     {
         if (existing is not null)
@@ -512,24 +525,25 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
 
     public object WorkOrder(ProductionContextDto context)
     {
+        var pole = context.PoleCode ?? string.Empty;
         using var connection = db.OpenConnection();
         var innerStockAvailable = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels WHERE namespace = 'INNER' AND status = 'AVAILABLE';");
+            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole;", ("@pole", pole));
         var innerStockBound = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels WHERE namespace = 'INNER' AND status = 'BOUND';");
+            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'BOUND' AND b.pole_code = @pole;", ("@pole", pole));
         var outerStockAvailable = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels WHERE namespace = 'OUTER' AND status = 'AVAILABLE';");
+            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole;", ("@pole", pole));
         var outerStockBound = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels WHERE namespace = 'OUTER' AND status = 'BOUND';");
+            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'BOUND' AND b.pole_code = @pole;", ("@pole", pole));
 
         var innerCap = GetCapacity(context, "INNER");
         var outerCap = GetCapacity(context, "OUTER");
         var (expectedInnerBoxes, expectedOuterBoxes) = SerialSequenceRules.ComputeExpectedCounts(
             context.TargetQty ?? 0, innerCap, outerCap);
         var nextInnerQr = Sql.ScalarText(connection,
-            "SELECT payload FROM ng_labels WHERE namespace = 'INNER' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
+            "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;", ("@pole", pole));
         var nextOuterQr = Sql.ScalarText(connection,
-            "SELECT payload FROM ng_labels WHERE namespace = 'OUTER' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
+            "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;", ("@pole", pole));
         var woNum = context.ActiveWorkOrderNumber ?? string.Empty;
         var openInnerQr = string.IsNullOrEmpty(woNum) ? null : Sql.ScalarText(connection,
             "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo AND closed_at IS NULL LIMIT 1;", ("@wo", woNum));

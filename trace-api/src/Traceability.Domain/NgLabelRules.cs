@@ -16,7 +16,22 @@ public static class StockLabelRules
     public static readonly string[] AllNamespaces = { Ng, Inner, Outer };
 
     private static readonly Regex AnyLabelPattern =
-        new(@"^(NG|INNER|OUTER)[:\-](\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(NG|INNER|OUTER)[:\-](?:([1-9][0-9]?P)[:\-])?(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex PolePattern = new(@"^[1-9][0-9]?P$", RegexOptions.Compiled);
+
+    /// <summary>Kode pole label box (1P, 3P, ...); null bila format tidak sah.</summary>
+    public static string? NormalizePole(string? raw)
+    {
+        var candidate = (raw ?? string.Empty).Trim().ToUpperInvariant();
+        return PolePattern.IsMatch(candidate) ? candidate : null;
+    }
+
+    /// <summary>Pole yang tertanam di payload INNER/OUTER (mis. INNER:3P:000001), atau string kosong.</summary>
+    public static string PoleOf(string? payload) =>
+        TryParse(payload, out _, out _, out _, out var canonical) && canonical.Split(':') is { Length: 3 } parts
+            ? parts[1]
+            : string.Empty;
 
     public static string? NormalizeNamespace(string? raw)
     {
@@ -40,11 +55,14 @@ public static class StockLabelRules
         return canonical + "-" + Digits(seq);
     }
 
-    public static string BuildPayload(string ns, long seq)
+    public static string BuildPayload(string ns, long seq, string pole = "")
     {
         var canonical = RequireNamespace(ns);
         GuardSeq(seq);
-        return canonical + ":" + Digits(seq);
+        if (string.IsNullOrEmpty(pole)) return canonical + ":" + Digits(seq);
+        if (canonical == Ng || NormalizePole(pole) is not { } code)
+            throw new ArgumentException($"Pole \"{pole}\" tidak berlaku untuk label {canonical}.", nameof(pole));
+        return canonical + ":" + code + ":" + Digits(seq);
     }
 
     public static string BuildBatchId(string ns, long firstSeq)
@@ -70,7 +88,8 @@ public static class StockLabelRules
 
         var match = AnyLabelPattern.Match((raw ?? string.Empty).Trim());
         if (!match.Success ||
-            !long.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ||
+            (match.Groups[2].Success && match.Groups[1].Value.Equals(Ng, StringComparison.OrdinalIgnoreCase)) ||
+            !long.TryParse(match.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ||
             parsed <= 0 ||
             parsed > NgLabelRules.MaxSeq)
         {
@@ -80,7 +99,7 @@ public static class StockLabelRules
         ns = match.Groups[1].Value.ToUpperInvariant();
         seq = parsed;
         labelId = BuildLabelId(ns, parsed);
-        payload = BuildPayload(ns, parsed);
+        payload = BuildPayload(ns, parsed, match.Groups[2].Success ? match.Groups[2].Value.ToUpperInvariant() : "");
         return true;
     }
 

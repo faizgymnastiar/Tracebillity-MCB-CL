@@ -41,6 +41,8 @@ public sealed class LabelBatchDto
     public long FirstSeq { get; set; }
     public long LastSeq { get; set; }
     public string Note { get; set; } = string.Empty;
+    /// <summary>Pole label box (1P/3P); kosong untuk NG dan batch lama.</summary>
+    public string PoleCode { get; set; } = string.Empty;
     public string CreatedByAccountId { get; set; } = string.Empty;
     public string CreatedByName { get; set; } = string.Empty;
     public string CreatedAtUtc { get; set; } = string.Empty;
@@ -102,6 +104,8 @@ public sealed class GenerateBatchInput
 {
     public string Namespace { get; set; } = "NG";
     public int Quantity { get; set; }
+    /// <summary>Wajib untuk INNER/OUTER (1P, 3P, ...) — ikut tertanam di payload QR.</summary>
+    public string Pole { get; set; } = string.Empty;
     public string Note { get; set; } = string.Empty;
     /// <summary>Wajib; retry dengan key + isi yang sama mengembalikan batch lama.</summary>
     public string IdempotencyKey { get; set; } = string.Empty;

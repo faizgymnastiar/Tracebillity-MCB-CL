@@ -33,7 +33,7 @@ public sealed class LabelStore
 {
     private const string BatchSelect =
         "SELECT b.id, b.namespace, b.quantity, b.first_seq, b.last_seq, b.note, " +
-        "b.created_by_account_id, b.created_by_name, b.created_at_utc, b.idempotency_key, b.request_hash, " +
+        "b.created_by_account_id, b.created_by_name, b.created_at_utc, b.idempotency_key, b.request_hash, b.pole_code, " +
         "(SELECT COUNT(1) FROM ng_labels l WHERE l.batch_id = b.id AND l.status = 'AVAILABLE') AS available_count, " +
         "(SELECT COUNT(1) FROM ng_labels l WHERE l.batch_id = b.id AND l.status = 'BOUND') AS bound_count, " +
         "(SELECT COUNT(1) FROM print_jobs j WHERE j.batch_id = b.id) AS print_job_count, " +
@@ -60,6 +60,15 @@ public sealed class LabelStore
     }
 
     public LabelIssuanceLedger Ledger => _ledger;
+
+    /// <summary>True bila kode pole terdaftar aktif di Master Produksi (Series / Pole).</summary>
+    public bool IsActivePole(string code)
+    {
+        using var connection = _db.OpenConnection();
+        return Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM product_poles WHERE UPPER(code) = @code AND status = 'ACTIVE';",
+            ("@code", code)) > 0;
+    }
 
     // -----------------------------------------------------------------------
     // Sequence penerbitan (terpisah per namespace: NG, INNER, OUTER)
@@ -130,7 +139,8 @@ public sealed class LabelStore
         string idempotencyKey,
         string requestHash,
         string accountId,
-        string actorName)
+        string actorName,
+        string pole = "")
     {
         var canonical = CanonicalNamespace(ns);
         var now = DateTimeOffset.UtcNow.ToString("O");
@@ -154,12 +164,12 @@ public sealed class LabelStore
             var batchId = StockLabelRules.BuildBatchId(canonical, firstSeq);
             Sql.Execute(connection,
                 "INSERT INTO label_batches (id, namespace, quantity, first_seq, last_seq, note, " +
-                "created_by_account_id, created_by_name, created_at_utc, idempotency_key, request_hash) " +
-                "VALUES (@id, @namespace, @quantity, @first, @last, @note, @accountId, @actor, @created, @key, @hash);",
+                "created_by_account_id, created_by_name, created_at_utc, idempotency_key, request_hash, pole_code) " +
+                "VALUES (@id, @namespace, @quantity, @first, @last, @note, @accountId, @actor, @created, @key, @hash, @pole);",
                 ("@id", batchId), ("@namespace", canonical), ("@quantity", quantity),
                 ("@first", firstSeq), ("@last", lastSeq), ("@note", note),
                 ("@accountId", accountId), ("@actor", actorName), ("@created", now),
-                ("@key", idempotencyKey), ("@hash", requestHash));
+                ("@key", idempotencyKey), ("@hash", requestHash), ("@pole", pole));
 
             for (var seq = firstSeq; seq <= lastSeq; seq++)
             {
@@ -167,7 +177,7 @@ public sealed class LabelStore
                     "INSERT INTO ng_labels (id, seq, namespace, payload, batch_id, status, created_at_utc) " +
                     "VALUES (@id, @seq, @namespace, @payload, @batchId, 'AVAILABLE', @created);",
                     ("@id", StockLabelRules.BuildLabelId(canonical, seq)), ("@seq", seq),
-                    ("@namespace", canonical), ("@payload", StockLabelRules.BuildPayload(canonical, seq)),
+                    ("@namespace", canonical), ("@payload", StockLabelRules.BuildPayload(canonical, seq, pole)),
                     ("@batchId", batchId), ("@created", now));
             }
 
@@ -562,6 +572,7 @@ public sealed class LabelStore
         CreatedAtUtc = Sql.Text(reader, "created_at_utc"),
         IdempotencyKey = Sql.Text(reader, "idempotency_key"),
         RequestHash = Sql.Text(reader, "request_hash"),
+        PoleCode = Sql.Text(reader, "pole_code"),
         AvailableCount = Sql.Int(reader, "available_count"),
         BoundCount = Sql.Int(reader, "bound_count"),
         PrintJobCount = Sql.Int(reader, "print_job_count"),

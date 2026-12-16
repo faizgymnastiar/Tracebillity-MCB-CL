@@ -85,6 +85,8 @@ public sealed class LabelBatchRecord
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string IdempotencyKey { get; set; } = string.Empty;
     public string RequestHash { get; set; } = string.Empty;
+    /// <summary>Pole label box (1P/3P); kosong untuk NG dan batch lama.</summary>
+    public string PoleCode { get; set; } = string.Empty;
     public int AvailableCount { get; set; }
     public int BoundCount { get; set; }
     public int PrintJobCount { get; set; }

@@ -1,5 +1,6 @@
 using QRCoder;
 using Traceability.Application;
+using Traceability.Domain;
 
 namespace Traceability.Infrastructure.Foundation;
 
@@ -22,12 +23,15 @@ public sealed class UsbPrintService(TraceDb db, LabelStore labels)
             throw FoundationErrors.NotFound("Job cetak USB tidak ditemukan.");
 
         using var generator = new QRCodeGenerator();
-        var pages = labels.JobLabels(jobId).Select(label =>
+        var jobLabels = labels.JobLabels(jobId);
+        var pages = jobLabels.Select(label =>
         {
             using var qr = generator.CreateQrCode(label.Payload, QRCodeGenerator.ECCLevel.M);
-            return new { label.Id, Rows = qr.ModuleMatrix.Select(row =>
+            return new { label.Id, label.Payload, Rows = qr.ModuleMatrix.Select(row =>
                 string.Concat(row.Cast<bool>().Select(dark => dark ? '1' : '0'))).ToArray() };
         }).ToArray();
+        var ns = jobLabels.Select(l => l.Namespace).Distinct().SingleOrDefault() ?? "NG";
+        var pole = jobLabels.Select(l => StockLabelRules.PoleOf(l.Payload)).Distinct().SingleOrDefault() ?? "";
         if (pages.Length != job.Quantity)
             throw FoundationErrors.Conflict("USB_JOB_INVALID", "Isi job cetak tidak lengkap.");
 
@@ -40,7 +44,7 @@ public sealed class UsbPrintService(TraceDb db, LabelStore labels)
             """, ("@job", jobId), ("@actor", actor), ("@now", DateTimeOffset.UtcNow.ToString("O")));
         if (inserted != 1)
             throw FoundationErrors.Conflict("USB_ALREADY_DISPATCHED", "Job sudah diambil atau ditutup. Periksa hasil sebelum mencetak ulang.");
-        return new { JobId = jobId, Pages = pages };
+        return new { JobId = jobId, Namespace = ns, Pole = pole, Pages = pages };
     }
 
     public object Report(string jobId, string actor, string state)
