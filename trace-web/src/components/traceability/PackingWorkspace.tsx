@@ -1,14 +1,17 @@
 'use client';
 
-import { scanInputProps } from '@/lib/scanInput';
-import { ScanCodePreview } from './ScanCodePreview';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { PageHeader, Panel, StatusBadge } from '@/components/ui/SharedUi';
+import { cn } from '@/lib/cn';
+import { formatNumber } from '@/lib/formatters';
+import { scanInputProps } from '@/lib/scanInput';
+import { Icon } from '@/components/ui/Icon';
+import { EmptyState, KpiCard, PageHeader, Panel, StatusBadge } from '@/components/ui/SharedUi';
 import type { Tone } from '@/components/ui/SharedUi';
 import type { ProductionContext } from '@/types';
+import { ScanCodePreview } from './ScanCodePreview';
 
-type Kind = 'inner' | 'outer';
+export type PackingKind = 'inner' | 'outer';
 
 interface BoxState {
   box: { qr: string; closedAt: string | null };
@@ -26,6 +29,55 @@ interface WorkOrderSummary {
   outer: number;
 }
 
+interface PackingViewMeta {
+  eyebrow: string;
+  description: string;
+  panelTitle: string;
+  hint: string;
+  boxLabel: string;
+  boxPlaceholder: string;
+  openButtonLabel: string;
+  memberLabel: string;
+  memberPlaceholder: string;
+  addButtonLabel: string;
+  closeButtonLabel: string;
+  membersTitle: string;
+  emptyMembers: string;
+}
+
+const PACKING_META: Record<PackingKind, PackingViewMeta> = {
+  inner: {
+    eyebrow: 'Traceability • Kemasan Inner',
+    description: 'Buka QR inner box lalu pindai serial unit OK akhir hingga kapasitas box terpenuhi.',
+    panelTitle: 'Scan Inner Box',
+    hint: 'Hanya unit berstatus OK akhir pada WO aktif yang dapat masuk inner box.',
+    boxLabel: 'QR Inner Box',
+    boxPlaceholder: 'SCAN QR INNER BOX',
+    openButtonLabel: 'Buka inner box',
+    memberLabel: 'Serial unit OK akhir',
+    memberPlaceholder: 'SCAN SERIAL UNIT OK',
+    addButtonLabel: 'Catat unit',
+    closeButtonLabel: 'Tutup inner box',
+    membersTitle: 'Isi Inner Box',
+    emptyMembers: 'Belum ada serial unit di dalam inner box ini.',
+  },
+  outer: {
+    eyebrow: 'Traceability • Kemasan Outer',
+    description: 'Buka QR outer box lalu pindai QR inner box tertutup hingga kapasitas karton terpenuhi.',
+    panelTitle: 'Scan Outer Box',
+    hint: 'Hanya inner box yang sudah ditutup penuh pada WO aktif yang dapat masuk outer box.',
+    boxLabel: 'QR Outer Box',
+    boxPlaceholder: 'SCAN QR OUTER BOX',
+    openButtonLabel: 'Buka outer box',
+    memberLabel: 'QR inner box tertutup',
+    memberPlaceholder: 'SCAN QR INNER TERTUTUP',
+    addButtonLabel: 'Catat inner box',
+    closeButtonLabel: 'Tutup outer box',
+    membersTitle: 'Isi Outer Box',
+    emptyMembers: 'Belum ada inner box di dalam outer box ini.',
+  },
+};
+
 async function packingRequest<T>(route: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1/packing/${route}`, options);
   const result = await response.json();
@@ -35,28 +87,56 @@ async function packingRequest<T>(route: string, options?: RequestInit): Promise<
 
 export function PackingWorkspace({
   production,
-  kinds,
-  title = 'Packing Inner & Outer',
+  kind,
+  title,
 }: {
   production: ProductionContext | null;
-  kinds: Kind[];
+  kind: PackingKind;
   title?: string;
 }) {
-  const [kind, setKind] = useState(kinds[0]);
   const [qr, setQr] = useState('');
   const [member, setMember] = useState('');
   const [preview, setPreview] = useState('');
   const [state, setState] = useState<BoxState | null>(null);
   const [summary, setSummary] = useState<WorkOrderSummary | null>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'error' | 'rework'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const memberInput = useRef<HTMLInputElement>(null);
   const boxInput = useRef<HTMLInputElement>(null);
   const inFlight = useRef(false);
 
-  const openBox = state?.box.qr && !state.box.closedAt;
+  const meta = PACKING_META[kind];
+  const resolvedTitle = title ?? (kind === 'inner' ? 'Packing Inner' : 'Packing Outer');
+  const openBox = Boolean(state?.box.qr && !state.box.closedAt);
+
   useEffect(() => {
-    if (!busy) (openBox ? memberInput : boxInput).current?.focus();
+    setState(null);
+    setQr('');
+    setMember('');
+    setPreview('');
+    setNotice(null);
+  }, [kind]);
+
+  useEffect(() => {
+    if (!production?.activeWorkOrderNumber) {
+      setSummary(null);
+      return;
+    }
+    let cancelled = false;
+    packingRequest<WorkOrderSummary>('work-order')
+      .then((totals) => {
+        if (!cancelled) setSummary(totals);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, production?.activeWorkOrderNumber]);
+
+  useEffect(() => {
+    if (!busy && production?.activeWorkOrderNumber) {
+      (openBox ? memberInput : boxInput).current?.focus();
+    }
   }, [busy, kind, openBox, production?.activeWorkOrderNumber]);
 
   async function update(action: 'open' | 'add' | 'close', event?: FormEvent) {
@@ -64,21 +144,32 @@ export function PackingWorkspace({
     if (!production || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
-    setNotice('');
+    setNotice(null);
     try {
       const next = await packingRequest<BoxState>(`${kind}/${action}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-trace-context-version': String(production.contextVersion) },
+        headers: {
+          'content-type': 'application/json',
+          'x-trace-context-version': String(production.contextVersion),
+        },
         body: JSON.stringify({ qr: action === 'open' ? qr : state?.box.qr, member }),
       });
       setState(next);
       setMember('');
-      if (action === 'close') setQr('');
-      if (next.reused) setNotice('Anggota sudah tercatat di box ini.');
+      if (action === 'close') {
+        setQr('');
+        setPreview('');
+        setNotice({ tone: 'ok', text: `Box ${next.box.qr} berhasil ditutup.` });
+      } else if (next.reused) {
+        setNotice({ tone: 'rework', text: 'Anggota sudah tercatat di box ini.' });
+      }
       const totals = await packingRequest<WorkOrderSummary>('work-order');
       setSummary(totals);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Packing gagal.');
+      setNotice({
+        tone: 'error',
+        text: error instanceof Error ? error.message : 'Packing gagal.',
+      });
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -86,55 +177,190 @@ export function PackingWorkspace({
   }
 
   return (
-    <>
-      <PageHeader title={title} eyebrow="Traceability" description="Pindai inner atau outer dan anggotanya." />
-      {!production?.activeWorkOrderNumber ? <p>Mulai produksi dan pilih WO aktif di beranda.</p> : (
-        <section className="scan-form">
-          <p>WO {production.activeWorkOrderNumber} · {production.skuName} · {production.lineName} · {production.shiftName}</p>
-          <label>Pos packing
-            <select value={kind} disabled={busy} onChange={(event) => {
-              setKind(event.target.value as Kind);
-              setState(null);
-              setQr('');
-              setMember('');
-              setNotice('');
-            }}>
-              {kinds.map((item) => <option key={item} value={item}>Scan {item}</option>)}
-            </select>
-          </label>
-          <form onSubmit={(event) => void update('open', event)} className="scan-form">
-            {!openBox && <ScanCodePreview value={preview} />}
-            <label>QR {kind}<input {...scanInputProps} ref={boxInput} autoComplete="off" required value={qr} onChange={(event) => {
-              setQr(event.target.value); setPreview(event.target.value); setState(null);
-            }} disabled={busy} /></label>
-            <button className="btn-primary" disabled={busy}>Buka box</button>
-          </form>
-          {state && <>
-            <p>
-              <strong>{state.box.qr}</strong> · {state.count}/{state.capacity}
-              {' '}· Sisa {state.capacity - state.count} · {state.box.closedAt ? 'Ditutup' : 'Terbuka'}
-            </p>
-            {!state.box.closedAt && <form onSubmit={(event) => void update('add', event)} className="scan-form">
-              <ScanCodePreview value={preview} />
-              <label>{kind === 'inner' ? 'Serial unit OK akhir' : 'QR inner tertutup'}
-                <input {...scanInputProps} ref={memberInput} autoComplete="off" value={member} onChange={(event) => {
-                  setMember(event.target.value); setPreview(event.target.value);
-                }} required disabled={busy} />
-              </label>
-              <button className="btn-primary" disabled={busy}>Catat scan</button>
-            </form>}
-            {!state.box.closedAt && (
-              <button type="button" disabled={busy || state.count !== state.capacity} onClick={() => void update('close')}>
-                Tutup {kind}
-              </button>
-            )}
-            <ol>{state.members.map((item) => <li key={item}>{item}</li>)}</ol>
-          </>}
-          {summary && <p>Target {summary.targetQty} pcs · OK akhir {summary.ok} · Masuk inner {summary.inner} · Masuk outer {summary.outer}</p>}
-          <p role="status">{notice}</p>
-        </section>
+    <div className="stack">
+      <PageHeader
+        title={resolvedTitle}
+        eyebrow={meta.eyebrow}
+        description={meta.description}
+        actions={
+          state ? (
+            <StatusBadge tone={state.box.closedAt ? 'ok' : 'rework'}>
+              {state.box.qr} • {state.count}/{state.capacity} ({state.box.closedAt ? 'Ditutup' : 'Terbuka'})
+            </StatusBadge>
+          ) : null
+        }
+      />
+
+      {!production?.activeWorkOrderNumber ? (
+        <div className="scan-alert error" role="status">
+          Belum ada sesi produksi atau WO aktif. Mulai produksi dan pilih WO aktif di Control Room terlebih dahulu.
+        </div>
+      ) : (
+        <>
+          <section className="context-strip" aria-label="Konteks produksi">
+            <div className="context-item">
+              <small>WO aktif</small>
+              <b className="mono">{production.activeWorkOrderNumber}</b>
+            </div>
+            <div className="context-item">
+              <small>Klien / Tujuan</small>
+              <b>{production.workOrderClient ?? '—'}</b>
+            </div>
+            <div className="context-item">
+              <small>Line / Mesin</small>
+              <b>
+                {production.lineCode} — {production.lineName}
+              </b>
+            </div>
+            <div className="context-item">
+              <small>Shift</small>
+              <b>{production.shiftName}</b>
+            </div>
+            <div className="context-item">
+              <small>Model / SKU</small>
+              <b>{production.skuName}</b>
+            </div>
+            <div className="context-item">
+              <small>Operator</small>
+              <b>{production.operatorName}</b>
+            </div>
+          </section>
+
+          {summary ? (
+            <div className="kpis">
+              <KpiCard label="Target WO" value={`${formatNumber(summary.targetQty)} pcs`} meta={`WO ${summary.workOrder}`} />
+              <KpiCard label="OK akhir" value={formatNumber(summary.ok)} meta="Unit siap dikemas" tone="ok" />
+              <KpiCard
+                label="Masuk Inner"
+                value={formatNumber(summary.inner)}
+                meta="Unit tercatat di inner box"
+                tone="ok"
+                highlight={kind === 'inner'}
+              />
+              <KpiCard
+                label="Masuk Outer"
+                value={formatNumber(summary.outer)}
+                meta="Unit tercatat di outer box"
+                tone="ok"
+                highlight={kind === 'outer'}
+              />
+            </div>
+          ) : null}
+
+          {notice ? (
+            <div className={cn('scan-alert', notice.tone)} role="status">
+              {notice.text}
+            </div>
+          ) : null}
+
+          <section className="split-grid">
+            <div className="stack">
+              <Panel title={meta.panelTitle} actions={<span className="helper">{meta.hint}</span>}>
+                <form onSubmit={(event) => void update('open', event)} className="scan-form">
+                  {!openBox ? <ScanCodePreview value={preview} /> : null}
+                  <label className="grow">
+                    {meta.boxLabel}
+                    <input
+                      {...scanInputProps}
+                      ref={boxInput}
+                      className="scan-input mono"
+                      autoComplete="off"
+                      placeholder={meta.boxPlaceholder}
+                      required
+                      value={qr}
+                      onChange={(event) => {
+                        setQr(event.target.value);
+                        setPreview(event.target.value);
+                        setState(null);
+                      }}
+                      disabled={busy}
+                    />
+                  </label>
+                  <button type="submit" className="btn-primary" disabled={busy || !qr.trim()}>
+                    <Icon name="scan" size={14} /> {meta.openButtonLabel}
+                  </button>
+                </form>
+
+                {state && !state.box.closedAt ? (
+                  <div style={{ marginTop: 16 }}>
+                    <form onSubmit={(event) => void update('add', event)} className="scan-form">
+                      <ScanCodePreview value={preview} />
+                      <label className="grow">
+                        {meta.memberLabel}
+                        <input
+                          {...scanInputProps}
+                          ref={memberInput}
+                          className="scan-input mono"
+                          autoComplete="off"
+                          placeholder={meta.memberPlaceholder}
+                          value={member}
+                          onChange={(event) => {
+                            setMember(event.target.value);
+                            setPreview(event.target.value);
+                          }}
+                          required
+                          disabled={busy}
+                        />
+                      </label>
+                      <button type="submit" className="btn-primary" disabled={busy || !member.trim()}>
+                        <Icon name="check" size={14} /> {meta.addButtonLabel}
+                      </button>
+                    </form>
+
+                    <div className="form-actions" style={{ marginTop: 14 }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={busy || state.count !== state.capacity}
+                        onClick={() => void update('close')}
+                      >
+                        <Icon name="check" size={14} /> {meta.closeButtonLabel}
+                      </button>
+                      <span className="helper">
+                        Sisa kapasitas: <b>{formatNumber(Math.max(0, state.capacity - state.count))}</b> dari{' '}
+                        <b>{formatNumber(state.capacity)}</b>
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+              </Panel>
+            </div>
+
+            <div className="stack">
+              <Panel
+                title={state ? `${meta.membersTitle} (${state.box.qr})` : meta.membersTitle}
+                actions={
+                  state ? (
+                    <StatusBadge tone={state.box.closedAt ? 'ok' : 'rework'}>
+                      {state.count}/{state.capacity} • {state.box.closedAt ? 'Ditutup' : 'Terbuka'}
+                    </StatusBadge>
+                  ) : null
+                }
+              >
+                {!state ? (
+                  <EmptyState>Pindai {meta.boxLabel} terlebih dahulu untuk memuat daftar isi kemasan.</EmptyState>
+                ) : state.members.length === 0 ? (
+                  <EmptyState>{meta.emptyMembers}</EmptyState>
+                ) : (
+                  <div className="list">
+                    {state.members.map((item, index) => (
+                      <div key={item} className="list-row">
+                        <div>
+                          <b className="mono">{item}</b>
+                        </div>
+                        <div className="list-tail">
+                          <span className="badge ok">#{index + 1}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Panel>
+            </div>
+          </section>
+        </>
       )}
-    </>
+    </div>
   );
 }
 

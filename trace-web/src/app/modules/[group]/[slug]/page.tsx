@@ -40,6 +40,8 @@ const VALID_SLUGS = [
   'database',
   'reports',
   'labels',
+  'packing-inner',
+  'packing-outer',
   'packing',
 ];
 
@@ -99,15 +101,20 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
   }
 
   if (slug === 'packing') {
-    if (!profile.authenticated) redirect('/login');
-    const kinds = (['inner', 'outer'] as const).filter((kind) =>
-      session.remote?.permissions.includes(`scan.${kind}`));
-    if (kinds.length === 0) redirect('/');
+    if (profile.permissions.includes('scan.inner')) redirect('/modules/traceability/packing-inner');
+    if (profile.permissions.includes('scan.outer')) redirect('/modules/traceability/packing-outer');
+    redirect('/');
+  }
+
+  if (slug === 'packing-inner' || slug === 'packing-outer') {
+    const kind = slug === 'packing-inner' ? 'inner' : 'outer';
+    if (!profile.permissions.includes(`scan.${kind}`)) redirect('/');
+    if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
     return shell(
       <PackingWorkspace
         production={session.production}
-        kinds={kinds}
-        title={getNavLabelBySlug('packing', 'Packing Inner & Outer')}
+        kind={kind}
+        title={getNavLabelBySlug(slug, kind === 'inner' ? 'Packing Inner' : 'Packing Outer')}
       />,
     );
   }
