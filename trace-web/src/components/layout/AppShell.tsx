@@ -115,16 +115,16 @@ export function AppShell({ children, profile, companyName, subtitle, logoDataUrl
               <Icon name="shield" size={15} />
               Traceability MCB-CL
             </span>
-            <div className="topbar-title">
+            {/* <div className="topbar-title">
               <b>End-of-Line Quality Gate</b>
               <small>MANUFACTURING &amp; ELECTRICAL ENGINEERING</small>
-            </div>
+            </div> */}
           </div>
           <div className="header-right">
-            <span className={cn('shell-health', health?.status !== 'ok' && 'warn')}>
+            {/* <span className={cn('shell-health', health?.status !== 'ok' && 'warn')}>
               <i />
               {health?.status === 'ok' ? 'API LIVE' : 'API OFFLINE'}
-            </span>
+            </span> */}
             <LiveClock compact />
             <span className="shell-user">
               <Icon name="admin" size={14} />
