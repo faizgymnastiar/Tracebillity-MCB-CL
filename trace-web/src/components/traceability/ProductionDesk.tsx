@@ -13,7 +13,6 @@ interface WoDraft {
   client: string;
   shippingReference: string;
   targetQty: string;
-  serialPrefix: string;
   startSeqText: string;
 }
 
@@ -26,15 +25,17 @@ function emptyDraft(key: number): WoDraft {
     client: '',
     shippingReference: '',
     targetQty: '',
-    serialPrefix: '',
     startSeqText: '0001',
   };
 }
 
-function formatSnPreview(prefix: string, seq: number, digits: number): string {
+function formatSeqPreview(seq: number, digits: number): string {
   const num = String(seq);
-  const padded = num.length >= digits ? num : num.padStart(digits, '0');
-  return `${prefix.trim().toUpperCase()}${padded}`;
+  return num.length >= digits ? num : num.padStart(digits, '0');
+}
+
+function formatSnPreview(prefix: string, seq: number, digits: number): string {
+  return `${prefix.trim().toUpperCase()}${formatSeqPreview(seq, digits)}`;
 }
 
 function toInput(draft: WoDraft) {
@@ -43,7 +44,7 @@ function toInput(draft: WoDraft) {
     client: draft.client.trim(),
     shippingReference: draft.shippingReference.trim(),
     targetQty: Number.parseInt(draft.targetQty, 10) || 0,
-    serialPrefix: draft.serialPrefix.trim().toUpperCase(),
+    serialPrefix: '',
     startSeqText: draft.startSeqText.trim(),
   };
 }
@@ -157,8 +158,8 @@ export function ProductionDesk() {
       setError(`Target pcs setiap WO harus kelipatan ${modalInnerCap} (kapasitas 1 Inner Box).`);
       return;
     }
-    if (workOrders.some((item) => !item.serialPrefix || !/^\d{1,12}$/.test(item.startSeqText))) {
-      setError('Prefix Serial Number dan Running Number Awal (angka 1–12 digit) wajib diisi.');
+    if (workOrders.some((item) => !/^\d{1,12}$/.test(item.startSeqText) || Number.parseInt(item.startSeqText, 10) < 1)) {
+      setError('Running Number Awal wajib diisi angka 1–12 digit (>= 1, contoh: 0001).');
       return;
     }
     const activeNumber = toInput(drafts.find((item) => item.key === activeKey) ?? drafts[0]);
@@ -213,8 +214,17 @@ export function ProductionDesk() {
 
   const addWorkOrder = async (): Promise<void> => {
     const input = toInput(addDraft);
+    const addInnerCap = production?.innerCapacity ?? 12;
     if (!input.number || !input.client || input.targetQty <= 0) {
       setError('WO baru butuh nomor, klien, dan target pcs > 0.');
+      return;
+    }
+    if (input.targetQty % addInnerCap !== 0) {
+      setError(`Target pcs harus kelipatan ${addInnerCap} (kapasitas 1 Inner Box).`);
+      return;
+    }
+    if (!/^\d{1,12}$/.test(input.startSeqText) || Number.parseInt(input.startSeqText, 10) < 1) {
+      setError('Running Number Awal wajib diisi angka 1–12 digit (>= 1, contoh: 0001).');
       return;
     }
     setBusy(true);
@@ -339,16 +349,7 @@ export function ProductionDesk() {
                     onChange={(event) => setAddDraft({ ...addDraft, targetQty: event.target.value })}
                   />
                 </label>
-                <label className="login-field">
-                  <span className="login-label">Prefix Serial Number</span>
-                  <input
-                    className="login-input mono"
-                    value={addDraft.serialPrefix}
-                    onChange={(event) => setAddDraft({ ...addDraft, serialPrefix: event.target.value.toUpperCase() })}
-                    placeholder="PLN032500001020622027L16"
-                  />
-                </label>
-                <label className="login-field">
+                <label className="login-field" style={{ gridColumn: '1 / -1' }}>
                   <span className="login-label">Running Number Awal</span>
                   <input
                     className="login-input mono"
@@ -369,9 +370,12 @@ export function ProductionDesk() {
               {production.workOrders.map((wo: WorkOrderInfo) => {
                 const isActive = wo.number === production.activeWorkOrderNumber;
                 const snRange =
-                  wo.serialPrefix && wo.startSeq && wo.seqDigits
-                    ? ` • SN ${formatSnPreview(wo.serialPrefix, wo.startSeq, wo.seqDigits)} s/d ` +
-                      `${formatSnPreview(wo.serialPrefix, wo.startSeq + wo.targetQty - 1, wo.seqDigits)}`
+                  wo.startSeq && wo.seqDigits
+                    ? wo.serialPrefix
+                      ? ` • SN ${formatSnPreview(wo.serialPrefix, wo.startSeq, wo.seqDigits)} s/d ` +
+                        `${formatSnPreview(wo.serialPrefix, wo.startSeq + wo.targetQty - 1, wo.seqDigits)}`
+                      : ` • Running #${formatSeqPreview(wo.startSeq, wo.seqDigits)} s/d ` +
+                        `#${formatSeqPreview(wo.startSeq + wo.targetQty - 1, wo.seqDigits)}`
                     : '';
                 return (
                   <div key={wo.id} className={cn('list-row', isActive && 'is-active')}>
@@ -496,23 +500,18 @@ export function ProductionDesk() {
                       <input className="login-input" type="number" min={modalInnerCap} step={modalInnerCap} value={draft.targetQty}
                         onChange={(event) => updateDraft(draft.key, { targetQty: event.target.value })} />
                     </label>
-                    <label className="login-field">
-                      <span className="login-label">Prefix Serial Number</span>
-                      <input className="login-input mono" value={draft.serialPrefix}
-                        onChange={(event) => updateDraft(draft.key, { serialPrefix: event.target.value.toUpperCase() })}
-                        placeholder="PLN032500001020622027L16" />
-                    </label>
-                    <label className="login-field">
+                    <label className="login-field" style={{ gridColumn: '1 / -1' }}>
                       <span className="login-label">Running Number Awal</span>
                       <input className="login-input mono" value={draft.startSeqText}
                         onChange={(event) => updateDraft(draft.key, { startSeqText: event.target.value })}
                         placeholder="0001" />
                     </label>
-                    {innerBoxes > 0 && draft.serialPrefix.trim() && startNum > 0 ? (
+                    {innerBoxes > 0 && startNum > 0 ? (
                       <div className="helper" style={{ gridColumn: '1 / -1' }}>
-                        {innerBoxes} Inner Box ({modalInnerCap}/inner) • {outerBoxes} Outer Box • SN{' '}
-                        <span className="mono">{formatSnPreview(draft.serialPrefix, startNum, digits)}</span> s/d{' '}
-                        <span className="mono">{formatSnPreview(draft.serialPrefix, startNum + qtyNum - 1, digits)}</span>
+                        {innerBoxes} Inner Box ({modalInnerCap}/inner) • {outerBoxes} Outer Box • Running{' '}
+                        <span className="mono">{formatSeqPreview(startNum, digits)}</span> s/d{' '}
+                        <span className="mono">{formatSeqPreview(startNum + qtyNum - 1, digits)}</span>
+                        {' '}(prefix SN dikunci otomatis saat scan OK pertama)
                       </div>
                     ) : null}
                     <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 12, alignItems: 'center' }}>
