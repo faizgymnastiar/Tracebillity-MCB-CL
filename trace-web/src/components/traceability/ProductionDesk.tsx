@@ -13,12 +13,28 @@ interface WoDraft {
   client: string;
   shippingReference: string;
   targetQty: string;
+  serialPrefix: string;
+  startSeqText: string;
 }
 
 const FLOOR_HAK = ['scan.unit', 'scan.inner', 'scan.outer', 'ng.record'];
 
 function emptyDraft(key: number): WoDraft {
-  return { key, number: '', client: '', shippingReference: '', targetQty: '' };
+  return {
+    key,
+    number: '',
+    client: '',
+    shippingReference: '',
+    targetQty: '',
+    serialPrefix: '',
+    startSeqText: '0001',
+  };
+}
+
+function formatSnPreview(prefix: string, seq: number, digits: number): string {
+  const num = String(seq);
+  const padded = num.length >= digits ? num : num.padStart(digits, '0');
+  return `${prefix.trim().toUpperCase()}${padded}`;
 }
 
 function toInput(draft: WoDraft) {
@@ -27,6 +43,8 @@ function toInput(draft: WoDraft) {
     client: draft.client.trim(),
     shippingReference: draft.shippingReference.trim(),
     targetQty: Number.parseInt(draft.targetQty, 10) || 0,
+    serialPrefix: draft.serialPrefix.trim().toUpperCase(),
+    startSeqText: draft.startSeqText.trim(),
   };
 }
 
@@ -55,6 +73,7 @@ export function ProductionDesk() {
   const [modalOpen, setModalOpen] = useState(false);
   const [shiftId, setShiftId] = useState('');
   const [lineId, setLineId] = useState('');
+  const [poleId, setPoleId] = useState('');
   const [skuId, setSkuId] = useState('');
   const [drafts, setDrafts] = useState<WoDraft[]>([emptyDraft(0)]);
   const [activeKey, setActiveKey] = useState(0);
@@ -95,14 +114,30 @@ export function ProductionDesk() {
   const canOperate = useMemo(() => hak.some((item) => FLOOR_HAK.includes(item)), [hak]);
   const shiftChoices = catalog?.shifts ?? [];
   const lineChoices = catalog?.lines ?? [];
-  const skuChoices = catalog?.skus ?? [];
+  const poleChoices = catalog?.poles ?? [];
+  const selectedPole = useMemo(
+    () => poleChoices.find((p) => p.id === poleId) ?? poleChoices[0],
+    [poleChoices, poleId],
+  );
+  const modalInnerCap = selectedPole?.innerCapacity ?? 12;
+  const modalOuterCap = selectedPole?.outerCapacity ?? 10;
+  const skuChoices = useMemo(() => {
+    const all = catalog?.skus ?? [];
+    if (!poleId) return all;
+    return all.filter((s) => s.poleId === poleId);
+  }, [catalog?.skus, poleId]);
 
   const openModal = (): void => {
     setError('');
     setNotice('');
+    const firstPole = poleChoices[0];
     setShiftId(shiftChoices[0]?.id ?? '');
     setLineId(lineChoices[0]?.id ?? '');
-    setSkuId(skuChoices[0]?.id ?? '');
+    setPoleId(firstPole?.id ?? '');
+    const matchingSkus = firstPole
+      ? (catalog?.skus ?? []).filter((s) => s.poleId === firstPole.id)
+      : (catalog?.skus ?? []);
+    setSkuId(matchingSkus[0]?.id ?? '');
     setDrafts([emptyDraft(0)]);
     setActiveKey(0);
     setModalOpen(true);
@@ -118,8 +153,12 @@ export function ProductionDesk() {
       setError('Isi minimal satu WO lengkap (nomor & klien).');
       return;
     }
-    if (workOrders.some((item) => item.targetQty <= 0)) {
-      setError('Target pcs setiap WO harus lebih dari nol.');
+    if (workOrders.some((item) => item.targetQty <= 0 || item.targetQty % modalInnerCap !== 0)) {
+      setError(`Target pcs setiap WO harus kelipatan ${modalInnerCap} (kapasitas 1 Inner Box).`);
+      return;
+    }
+    if (workOrders.some((item) => !item.serialPrefix || !/^\d{1,12}$/.test(item.startSeqText))) {
+      setError('Prefix Serial Number dan Running Number Awal (angka 1–12 digit) wajib diisi.');
       return;
     }
     const activeNumber = toInput(drafts.find((item) => item.key === activeKey) ?? drafts[0]);
@@ -132,6 +171,7 @@ export function ProductionDesk() {
         body: JSON.stringify({
           shiftId,
           lineId,
+          poleId: poleId || undefined,
           skuId,
           workOrders,
           activeWorkOrderNumber: activeNumber.number || workOrders[0].number,
@@ -289,9 +329,33 @@ export function ProductionDesk() {
                     placeholder="opsional" />
                 </label>
                 <label className="login-field">
-                  <span className="login-label">Target Pcs</span>
-                  <input className="login-input" type="number" min="1" value={addDraft.targetQty}
-                    onChange={(event) => setAddDraft({ ...addDraft, targetQty: event.target.value })} />
+                  <span className="login-label">Target Pcs (kelipatan {production.innerCapacity ?? 12})</span>
+                  <input
+                    className="login-input"
+                    type="number"
+                    min={production.innerCapacity ?? 12}
+                    step={production.innerCapacity ?? 12}
+                    value={addDraft.targetQty}
+                    onChange={(event) => setAddDraft({ ...addDraft, targetQty: event.target.value })}
+                  />
+                </label>
+                <label className="login-field">
+                  <span className="login-label">Prefix Serial Number</span>
+                  <input
+                    className="login-input mono"
+                    value={addDraft.serialPrefix}
+                    onChange={(event) => setAddDraft({ ...addDraft, serialPrefix: event.target.value.toUpperCase() })}
+                    placeholder="PLN032500001020622027L16"
+                  />
+                </label>
+                <label className="login-field">
+                  <span className="login-label">Running Number Awal</span>
+                  <input
+                    className="login-input mono"
+                    value={addDraft.startSeqText}
+                    onChange={(event) => setAddDraft({ ...addDraft, startSeqText: event.target.value })}
+                    placeholder="0001"
+                  />
                 </label>
                 <div style={{ gridColumn: '1 / -1' }}>
                   <button type="button" className="btn-primary" onClick={() => void addWorkOrder()} disabled={busy}>
@@ -304,11 +368,19 @@ export function ProductionDesk() {
             <div className="list">
               {production.workOrders.map((wo: WorkOrderInfo) => {
                 const isActive = wo.number === production.activeWorkOrderNumber;
+                const snRange =
+                  wo.serialPrefix && wo.startSeq && wo.seqDigits
+                    ? ` • SN ${formatSnPreview(wo.serialPrefix, wo.startSeq, wo.seqDigits)} s/d ` +
+                      `${formatSnPreview(wo.serialPrefix, wo.startSeq + wo.targetQty - 1, wo.seqDigits)}`
+                    : '';
                 return (
                   <div key={wo.id} className={cn('list-row', isActive && 'is-active')}>
                     <div>
                       <b className="mono">{wo.number}</b>
-                      <p>{wo.client} • Ref kirim: {wo.shippingReference || '—'} • Target {formatNumber(wo.targetQty)} pcs</p>
+                      <p>
+                        {wo.client} • Ref kirim: {wo.shippingReference || '—'} • Target {formatNumber(wo.targetQty)} pcs
+                        {snRange}
+                      </p>
                     </div>
                     <div className="list-tail">
                       {isActive ? (
@@ -364,7 +436,26 @@ export function ProductionDesk() {
                       ))}
                     </select>
                   </label>
-                  <label className="login-field" style={{ gridColumn: '1 / -1' }}>
+                  <label className="login-field">
+                    <span className="login-label">Series / Pole MCB</span>
+                    <select
+                      className="login-input"
+                      value={poleId}
+                      onChange={(event) => {
+                        const nextPole = event.target.value;
+                        setPoleId(nextPole);
+                        const nextSkus = (catalog?.skus ?? []).filter((s) => !nextPole || s.poleId === nextPole);
+                        setSkuId(nextSkus[0]?.id ?? '');
+                      }}
+                    >
+                      {poleChoices.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.innerCapacity}/inner, {p.outerCapacity}/outer)
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="login-field">
                     <span className="login-label">Model / SKU</span>
                     <select className="login-input" value={skuId} onChange={(event) => setSkuId(event.target.value)}>
                       {skuChoices.map((item) => (
@@ -375,7 +466,13 @@ export function ProductionDesk() {
                 </div>
 
                 <div className="eyebrow" style={{ marginTop: 14 }}>WORK ORDER HARI INI</div>
-                {drafts.map((draft) => (
+                {drafts.map((draft) => {
+                  const qtyNum = Number.parseInt(draft.targetQty, 10) || 0;
+                  const startNum = Number.parseInt(draft.startSeqText, 10) || 0;
+                  const digits = draft.startSeqText.trim().length || 4;
+                  const innerBoxes = qtyNum > 0 && qtyNum % modalInnerCap === 0 ? qtyNum / modalInnerCap : 0;
+                  const outerBoxes = innerBoxes > 0 ? Math.ceil(innerBoxes / modalOuterCap) : 0;
+                  return (
                   <div className="login-grid-2 wo-row" key={draft.key}>
                     <label className="login-field">
                       <span className="login-label">Nomor WO</span>
@@ -395,10 +492,29 @@ export function ProductionDesk() {
                         placeholder="opsional" />
                     </label>
                     <label className="login-field">
-                      <span className="login-label">Target Pcs</span>
-                      <input className="login-input" type="number" min="1" value={draft.targetQty}
+                      <span className="login-label">Target Pcs (kelipatan {modalInnerCap})</span>
+                      <input className="login-input" type="number" min={modalInnerCap} step={modalInnerCap} value={draft.targetQty}
                         onChange={(event) => updateDraft(draft.key, { targetQty: event.target.value })} />
                     </label>
+                    <label className="login-field">
+                      <span className="login-label">Prefix Serial Number</span>
+                      <input className="login-input mono" value={draft.serialPrefix}
+                        onChange={(event) => updateDraft(draft.key, { serialPrefix: event.target.value.toUpperCase() })}
+                        placeholder="PLN032500001020622027L16" />
+                    </label>
+                    <label className="login-field">
+                      <span className="login-label">Running Number Awal</span>
+                      <input className="login-input mono" value={draft.startSeqText}
+                        onChange={(event) => updateDraft(draft.key, { startSeqText: event.target.value })}
+                        placeholder="0001" />
+                    </label>
+                    {innerBoxes > 0 && draft.serialPrefix.trim() && startNum > 0 ? (
+                      <div className="helper" style={{ gridColumn: '1 / -1' }}>
+                        {innerBoxes} Inner Box ({modalInnerCap}/inner) • {outerBoxes} Outer Box • SN{' '}
+                        <span className="mono">{formatSnPreview(draft.serialPrefix, startNum, digits)}</span> s/d{' '}
+                        <span className="mono">{formatSnPreview(draft.serialPrefix, startNum + qtyNum - 1, digits)}</span>
+                      </div>
+                    ) : null}
                     <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 12, alignItems: 'center' }}>
                       <label className="login-remember" style={{ margin: 0 }}>
                         <input type="radio" name="active-wo" checked={activeKey === draft.key}
@@ -413,7 +529,8 @@ export function ProductionDesk() {
                       ) : null}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
 
                 <button type="button" className="hero-button ghost"
                   style={{ borderColor: '#cbd5e1', color: '#161b41', marginTop: 4 }}
