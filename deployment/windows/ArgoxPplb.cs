@@ -60,32 +60,39 @@ public static class ArgoxPplb
 
     /// <summary>
     /// Stiker box INNER/OUTER di kertas polos: seluruh gambar template (JPG) dicetak, lalu QR
-    /// ditempel di kotak kosong template. Satu stiker per label.
+    /// ditempel di kotak kosong template. designWidth x designHeight = ukuran desain (mm);
+    /// rotate = desain diputar 90 derajat searah jarum jam agar pas di stiker berdiri; columns
+    /// = jumlah stiker berdampingan per baris gulungan (sisa slot di baris terakhir dibiarkan kosong).
     /// </summary>
-    public static byte[] BuildTemplate(string imagePath, string[] ids, string[][] matrices, double labelWidth,
-        double labelHeight, double verticalGap, double qrLeft, double qrTop, double qrSize)
+    public static byte[] BuildTemplate(string imagePath, string[] ids, string[][] matrices,
+        double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap)
     {
         if (ids.Length == 0 || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
-        if (qrLeft < 0 || qrTop < 0 || qrLeft + qrSize > labelWidth || qrTop + qrSize > labelHeight)
-            throw new ArgumentException("Posisi QR berada di luar stiker.");
+        foreach (var id in ids)
+            if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-[0-9]{6,}\z"))
+                throw new ArgumentException("ID label box tidak valid.");
 
-        int width = Dots(labelWidth), height = Dots(labelHeight);
-        bool[,] background = LoadTemplate(imagePath, width, height);
-        int rowBytes = (width + 7) / 8;
+        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));
+        int rowCount = (ids.Length + columns - 1) / columns;
         using (var stream = new MemoryStream())
         {
-            Write(stream, "\nq" + width + "\nQ" + height + "," + Dots(verticalGap) + "\nZT\n");
-            for (int index = 0; index < ids.Length; index++)
+            for (int row = 0; row < rowCount; row++)
             {
-                if (!Regex.IsMatch(ids[index], @"\A(INNER|OUTER)-[0-9]{6,}\z"))
-                    throw new ArgumentException("ID label box tidak valid.");
-                bool[,] dark = (bool[,])background.Clone();
-                StampQr(dark, matrices[index], Dots(qrLeft), Dots(qrTop), Dots(qrSize));
+                int take = Math.Min(columns, ids.Length - row * columns);
+                var rowMatrices = new string[take][];
+                Array.Copy(matrices, row * columns, rowMatrices, 0, take);
+                bool[,] canvas = ComposeRow(design, rowMatrices, qrLeft, qrTop, qrSize,
+                    rotate, columns, columnGap, leftMargin);
+                int height = canvas.GetLength(0), width = canvas.GetLength(1);
+                if (row == 0)
+                    Write(stream, "\nq" + width + "\nQ" + height + "," + Dots(verticalGap) + "\nZT\n");
+                int rowBytes = (width + 7) / 8;
                 byte[] raster = new byte[rowBytes * height];
                 for (int y = 0; y < height; y++)
                     for (int x = 0; x < rowBytes * 8; x++)
-                        if (x >= width || !dark[y, x])
+                        if (x >= width || !canvas[y, x])
                             raster[y * rowBytes + x / 8] |= (byte)(128 >> (x % 8));
                 Write(stream, "N\nGW0,0," + rowBytes + "," + height + ",");
                 stream.Write(raster, 0, raster.Length);
@@ -93,6 +100,34 @@ public static class ArgoxPplb
             }
             return stream.ToArray();
         }
+    }
+
+    /// <summary>Satu baris gulungan: tiap label = desain + QR (opsional diputar), disusun per kolom.</summary>
+    public static bool[,] ComposeRow(bool[,] design, string[][] rowMatrices, double qrLeft, double qrTop,
+        double qrSize, bool rotate, int columns, double columnGap, double leftMargin)
+    {
+        int designH = design.GetLength(0), designW = design.GetLength(1);
+        if (Dots(qrLeft) < 0 || Dots(qrTop) < 0 || Dots(qrLeft + qrSize) > designW || Dots(qrTop + qrSize) > designH)
+            throw new ArgumentException("Posisi QR berada di luar stiker.");
+        if (columns < 1 || rowMatrices.Length > columns) throw new ArgumentException("Jumlah kolom tidak valid.");
+        int stickerW = rotate ? designH : designW, stickerH = rotate ? designW : designH;
+        int gap = Dots(columnGap), left = Dots(leftMargin);
+        var canvas = new bool[stickerH, left + columns * stickerW + (columns - 1) * gap];
+        for (int i = 0; i < rowMatrices.Length; i++)
+        {
+            var label = (bool[,])design.Clone();
+            StampQr(label, rowMatrices[i], Dots(qrLeft), Dots(qrTop), Dots(qrSize));
+            int offsetX = left + i * (stickerW + gap);
+            for (int y = 0; y < designH; y++)
+                for (int x = 0; x < designW; x++)
+                {
+                    if (!label[y, x]) continue;
+                    // Putar 90 derajat searah jarum jam: (x, y) -> (designH - 1 - y, x).
+                    if (rotate) canvas[x, offsetX + designH - 1 - y] = true;
+                    else canvas[y, offsetX + x] = true;
+                }
+        }
+        return canvas;
     }
 
     /// <summary>

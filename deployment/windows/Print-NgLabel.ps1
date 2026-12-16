@@ -16,6 +16,8 @@ param(
     [ValidateRange(-10, 10)][decimal]$BoxQrOffsetYMm = 0,
     # Folder gambar stiker box: inner-1p.jpg, inner-3p.jpg, outer-1p.jpg, outer-3p.jpg.
     [string]$TemplateDir = (Join-Path $PSScriptRoot 'templates'),
+    # Jarak tepi kiri kertas ke stiker pertama untuk gulungan box (mm).
+    [ValidateRange(0, 20)][decimal]$BoxLeftMarginMm = 0,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{32}$')][string]$JobId,
     [Parameter(Mandatory)][pscredential]$Credential
 )
@@ -65,14 +67,31 @@ try {
     Invoke-RestMethod "$base/api/v1/auth/login" -Method Post -ContentType 'application/json' `
         -Body (ConvertTo-Json -InputObject $login) -SessionVariable authSession | Out-Null
     $login.Clear()
+    # Pengaman gulungan: cocokkan jenis label job dengan gulungan yang dicatat lewat Set-ArgoxRoll.ps1,
+    # SEBELUM claim, supaya job yang ditolak tidak tersangkut dan bisa dicetak setelah gulungan diganti.
+    $rollPath = Join-Path (Join-Path $env:ProgramData 'TraceLabel') ("roll-{0}.txt" -f ($PrinterName -replace '[^A-Za-z0-9._-]', '_'))
+    if (!(Test-Path -LiteralPath $rollPath)) {
+        throw "Gulungan printer $PrinterName belum dicatat. Jalankan: .\Set-ArgoxRoll.ps1 -PrinterName '$PrinterName' -Roll NG|INNER|OUTER"
+    }
+    $loadedRoll = (Get-Content -LiteralPath $rollPath -TotalCount 1).Trim().ToUpperInvariant()
+    $jobInfo = Invoke-RestMethod "$base/api/v1/labels/print-jobs/$JobId" -WebSession $authSession
+    $batchInfo = Invoke-RestMethod ("$base/api/v1/labels/batches/{0}?labelLimit=0" -f [uri]::EscapeDataString([string]$jobInfo.batchId)) -WebSession $authSession
+    $jobKind = ([string]$batchInfo.batch.namespace).ToUpperInvariant()
+    if ($jobKind -ne $loadedRoll) {
+        throw "Job $JobId adalah label $jobKind, tetapi gulungan terpasang $loadedRoll. Ganti gulungan ke $jobKind, jalankan .\Set-ArgoxRoll.ps1 -PrinterName '$PrinterName' -Roll $jobKind, lalu cetak ulang job ini. Job belum diambil, jadi aman dicetak nanti."
+    }
     $job = Invoke-RestMethod "$route/claim" -Method Post -WebSession $authSession
     $state = 'UNKNOWN'
     # Stiker box di kertas polos: seluruh template JPG (templates\inner-1p.jpg, dst.) dicetak, lalu
-    # QR ditempel di kotak kosong template. Ukuran (mm): Inner 75 x 75 (QR kiri bawah),
+    # QR ditempel di kotak kosong template. Desain (mm): Inner 75 x 75 (QR kiri bawah),
     # Outer 130 x 50 (QR tengah bawah). Posisi QR sama untuk 1P & 3P.
+    # Gulungan: Inner 1 stiker 75 x 75 per baris; Outer 2 stiker berdiri 50 x 130 per baris (celah
+    # 5 mm), sehingga desain Outer diputar 90 derajat. Nilai harus sama dengan trace-web/src/lib/boxLabelTemplates.ts.
     $boxTemplates = @{
-        INNER = @{ Width = 75.0; Height = 75.0; QrLeft = 6.0; QrTop = 61.5; QrSize = 12.0 }
-        OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 67.8; QrTop = 37.5; QrSize = 10.0 }
+        INNER = @{ Width = 75.0; Height = 75.0; QrLeft = 6.0; QrTop = 61.5; QrSize = 12.0
+                   Rotate = $false; Columns = 1; ColumnGap = 0.0; RowGap = 3.0 }
+        OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 67.8; QrTop = 37.5; QrSize = 10.0
+                   Rotate = $true; Columns = 2; ColumnGap = 5.0; RowGap = 5.0 }
     }
     $template = $boxTemplates[[string]$job.namespace]
     try {
@@ -84,27 +103,29 @@ try {
             }
             $qrLeft = $template.QrLeft + [double]$BoxQrOffsetXMm
             $qrTop = $template.QrTop + [double]$BoxQrOffsetYMm
+            $rowGap = if ($PSBoundParameters.ContainsKey('VerticalGapMm')) { [double]$VerticalGapMm } else { $template.RowGap }
+            $boxLeft = [double]$BoxLeftMarginMm
             $document.DocumentName = "Trace $($job.namespace) $($job.pole) $JobId"
+            $matrices = [System.Collections.Generic.List[string[]]]::new()
+            foreach ($item in $job.pages) { $matrices.Add([string[]]$item.rows) }
             if ($ArgoxRaw) {
-                $ids = [System.Collections.Generic.List[string]]::new()
-                $matrices = [System.Collections.Generic.List[string[]]]::new()
-                foreach ($item in $job.pages) {
-                    $ids.Add([string]$item.id)
-                    $matrices.Add([string[]]$item.rows)
-                }
-                $data = [ArgoxPplb]::BuildTemplate($imagePath, $ids.ToArray(), $matrices.ToArray(), $template.Width,
-                    $template.Height, $VerticalGapMm, $qrLeft, $qrTop, $template.QrSize)
+                $ids = [string[]]@($job.pages | ForEach-Object { [string]$_.id })
+                $data = [ArgoxPplb]::BuildTemplate($imagePath, $ids, $matrices.ToArray(),
+                    $template.Width, $template.Height, $qrLeft, $qrTop, $template.QrSize,
+                    $template.Rotate, $template.Columns, $template.ColumnGap, $boxLeft, $rowGap)
                 [ArgoxPplb]::Send($PrinterName, $document.DocumentName, $data)
                 $state = 'SPOOLED'
                 return
             }
-            # Jalur driver Windows: susun gambar 300 dpi per label, lalu cetak memenuhi halaman.
+            # Jalur driver Windows: susun satu baris gulungan (300 dpi) per halaman.
             $dpmm = 300 / 25.4
-            $dotsW = [int][Math]::Round($template.Width * $dpmm)
-            $dotsH = [int][Math]::Round($template.Height * $dpmm)
-            $background = [ArgoxPplb]::LoadTemplate($imagePath, $dotsW, $dotsH)
-            $boxWidth = $template.Width * 100 / 25.4
-            $boxHeight = $template.Height * 100 / 25.4
+            $design = [ArgoxPplb]::LoadTemplate($imagePath,
+                [int][Math]::Round($template.Width * $dpmm), [int][Math]::Round($template.Height * $dpmm))
+            $stickerW = if ($template.Rotate) { $template.Height } else { $template.Width }
+            $stickerH = if ($template.Rotate) { $template.Width } else { $template.Height }
+            $rowMm = $boxLeft + $template.Columns * $stickerW + ($template.Columns - 1) * $template.ColumnGap
+            $boxWidth = $rowMm * 100 / 25.4
+            $boxHeight = $stickerH * 100 / 25.4
             $document.DefaultPageSettings.PaperSize = New-Object System.Drawing.Printing.PaperSize(
                 "Trace $($job.namespace) Box", ([int][Math]::Round($boxWidth)), ([int][Math]::Round($boxHeight)))
             $boxDraw = {
@@ -114,20 +135,20 @@ try {
                     [Math]::Abs($pageBounds.Width - $boxWidth) -gt 2 -or
                     [Math]::Abs($pageBounds.Height - $boxHeight) -gt 2) {
                     $eventArgs.Cancel = $true
-                    throw "Driver mengubah ukuran atau orientasi media. Atur stock $($template.Width) x $($template.Height) mm tanpa rotasi pada Printing Preferences ARGOX."
+                    throw "Driver mengubah ukuran atau orientasi media. Atur stock $rowMm x $stickerH mm tanpa rotasi pada Printing Preferences ARGOX."
                 }
                 $graphics = $eventArgs.Graphics
                 $graphics.TranslateTransform(-$eventArgs.PageSettings.HardMarginX, -$eventArgs.PageSettings.HardMarginY)
                 $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
-                $canvas = $background.Clone()
-                [ArgoxPplb]::StampQr($canvas, [string[]]$job.pages[$progress.Index].rows,
-                    [int][Math]::Round($qrLeft * $dpmm), [int][Math]::Round($qrTop * $dpmm),
-                    [int][Math]::Round($template.QrSize * $dpmm))
+                $take = [Math]::Min($template.Columns, $matrices.Count - $progress.Index)
+                $rowMatrices = [string[][]]$matrices.GetRange($progress.Index, $take).ToArray()
+                $canvas = [ArgoxPplb]::ComposeRow($design, $rowMatrices, $qrLeft, $qrTop, $template.QrSize,
+                    $template.Rotate, $template.Columns, $template.ColumnGap, $boxLeft)
                 $bitmap = [ArgoxPplb]::ToBitmap($canvas)
                 try { $graphics.DrawImage($bitmap, 0, 0, [single]$boxWidth, [single]$boxHeight) }
                 finally { $bitmap.Dispose() }
-                $progress.Index++
-                $eventArgs.HasMorePages = $progress.Index -lt $job.pages.Count
+                $progress.Index += $take
+                $eventArgs.HasMorePages = $progress.Index -lt $matrices.Count
             }.GetNewClosure()
             $document.add_PrintPage($boxDraw)
             $document.Print()

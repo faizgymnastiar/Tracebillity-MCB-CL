@@ -929,7 +929,7 @@ export function LabelStockWorkspace({
                     </select>
                     <span className="helper">
                       Pole tertanam di isi QR; Packing menolak QR pole yang tidak sesuai sesi produksi.
-                      Cetak USB menempelkan QR saja ke stiker {activeNs === 'INNER' ? 'Inner 75 × 75 mm' : 'Outer 130 × 50 mm'}.
+                      Dicetak penuh (template + QR) ke stiker {activeNs === 'INNER' ? 'Inner 75 × 75 mm, 1 per baris' : 'Outer 50 × 130 mm berdiri, 2 per baris (desain diputar 90°)'}.
                     </span>
                   </label>
                 ) : null}

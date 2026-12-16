@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { callTraceApi } from '@/server/trace-backend';
 import { getTraceSession } from '@/server/session';
-import { BOX_LABEL_TEMPLATES, boxTemplateImage, poleOfPayload } from '@/lib/boxLabelTemplates';
+import { BOX_LABEL_TEMPLATES, boxTemplateImage, poleOfPayload, rowWidth, stickerSize } from '@/lib/boxLabelTemplates';
 import { PrintLabelButton } from './PrintLabelButton';
 import type { LabelBatchDetail, NgLabelInfo } from '@/types';
 
@@ -70,48 +70,78 @@ export default async function LabelPreviewPage({
 
   if (box) {
     const missingPole = visibleLabels.filter((item) => !poleOfPayload(item.payload));
+    const sticker = stickerSize(box);
+    const pageWidth = rowWidth(box);
+    const paperName = namespace === 'INNER' ? 'Trace Inner 75x75' : `Trace Outer ${pageWidth}x${sticker.height}`;
+    const boxRows = Array.from({ length: Math.ceil(visibleLabels.length / box.columns) }, (_, index) =>
+      visibleLabels.slice(index * box.columns, index * box.columns + box.columns));
+    // Putar 90° searah jarum jam di sudut kiri atas, lalu geser selebar stiker.
+    const designStyle = {
+      width: `${box.width}mm`,
+      height: `${box.height}mm`,
+      transform: box.rotate ? `translateX(${sticker.width}mm) rotate(90deg)` : undefined,
+    };
     return (
       <main className={printMode ? 'ng-label-preview box-label-print' : 'ng-label-preview'}>
-        {printMode && <style>{`@media print { @page { size: ${box.width}mm ${box.height}mm; margin: 0; } }`}</style>}
+        {printMode && <style>{`@media print { @page { size: ${pageWidth}mm ${sticker.height}mm; margin: 0; }`
+          + ` html, body { width: ${pageWidth}mm; } }`}</style>}
         <header>
           {backLink}
           <h1>{batch ? `Pratinjau batch ${batch}` : `Pratinjau ${labels[0].id}`}</h1>
-          <p>Stiker {namespace} {box.width} × {box.height} mm · 1 stiker per label · template + QR</p>
+          <p>
+            Stiker {namespace} {sticker.width} × {sticker.height} mm · {box.columns} stiker per baris
+            {box.columns > 1 ? ` (celah ${box.columnGap} mm)` : ''}{box.rotate ? ' · desain diputar 90°' : ''} · template + QR
+          </p>
           {missingPole.length > 0 && <p role="alert">
             {missingPole.length} label dibuat sebelum ada pilihan pole (mis. {missingPole[0].payload}) sehingga
             tidak punya template 1P/3P. Generate ulang batch dengan memilih 1 Pole atau 3 Pole.
           </p>}
           {printMode && <>
-            <p>Pilih antrean ARGOX, ukuran kertas {box.width} × {box.height} mm, skala 100%, matikan header dan footer.</p>
+            <p>
+              Di dialog cetak: printer ARGOX → More settings → Paper size <b>{paperName}</b>
+              {' '}({pageWidth} × {sticker.height} mm), Margins None, Scale Default/100%, matikan Headers and footers.
+              {' '}Bila ukuran itu belum ada, buat dulu stoknya di Printing Preferences driver ARGOX.
+            </p>
             {printLabels.length > 0 && missingPole.length === 0 && <PrintLabelButton expectedCount={printLabels.length} />}
           </>}
         </header>
         <div className="box-label-list">
-          {visibleLabels.map((item) => {
-            const pole = poleOfPayload(item.payload);
-            return (
-              <figure
-                key={item.id}
-                className="box-label"
-                style={{ width: `${box.width}mm`, height: `${box.height}mm` }}
-              >
-                {pole && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img className="box-label-template" src={boxTemplateImage(namespace, pole)} alt={`Template ${namespace} ${pole}`} />
-                )}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  className="label-qr box-label-qr"
-                  src={qrSrc(item)}
-                  alt={`QR ${item.payload}`}
-                  style={{
-                    left: `${box.qrLeft}mm`, top: `${box.qrTop}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
-                  }}
-                />
-                {!printMode && <figcaption>{item.payload}</figcaption>}
-              </figure>
-            );
-          })}
+          {boxRows.map((row) => (
+            <div
+              key={row[0].id}
+              className="box-label-row"
+              style={{ width: `${pageWidth}mm`, height: `${sticker.height}mm`, gap: `${box.columnGap}mm` }}
+            >
+              {row.map((item) => {
+                const pole = poleOfPayload(item.payload);
+                return (
+                  <figure
+                    key={item.id}
+                    className="box-label"
+                    style={{ width: `${sticker.width}mm`, height: `${sticker.height}mm` }}
+                    title={item.payload}
+                  >
+                    <div className="box-label-design" style={designStyle}>
+                      {pole && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img className="box-label-template" src={boxTemplateImage(namespace, pole)} alt={`Template ${namespace} ${pole}`} />
+                      )}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        className="label-qr box-label-qr"
+                        src={qrSrc(item)}
+                        alt={`QR ${item.payload}`}
+                        style={{
+                          left: `${box.qrLeft}mm`, top: `${box.qrTop}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
+                        }}
+                      />
+                    </div>
+                    {!printMode && <figcaption>{item.payload}</figcaption>}
+                  </figure>
+                );
+              })}
+            </div>
+          ))}
         </div>
         {pager}
       </main>
