@@ -78,7 +78,12 @@ public static class SqliteImport
         }
         Sql.Execute(postgres, """
             UPDATE label_sequences SET next_value = GREATEST(next_value, @floor,
-                (SELECT COALESCE(MAX(seq), 0) + 1 FROM ng_labels)) WHERE name = 'NG';
+                (SELECT COALESCE(MAX(seq), 0) + 1 FROM ng_labels WHERE namespace = 'NG')) WHERE name = 'NG';
+            INSERT INTO label_sequences (name, next_value, updated_at_utc)
+            VALUES
+                ('INNER', COALESCE((SELECT MAX(seq) + 1 FROM ng_labels WHERE namespace = 'INNER'), 1), CAST(CURRENT_TIMESTAMP AS TEXT)),
+                ('OUTER', COALESCE((SELECT MAX(seq) + 1 FROM ng_labels WHERE namespace = 'OUTER'), 1), CAST(CURRENT_TIMESTAMP AS TEXT))
+            ON CONFLICT (name) DO NOTHING;
             """, ("@floor", sequenceFloor));
         transaction.Commit();
         return counts;

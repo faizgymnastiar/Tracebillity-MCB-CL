@@ -55,7 +55,9 @@ export default async function LabelPreviewPage({
     <main className={printMode ? 'ng-label-preview ng-label-print' : 'ng-label-preview'}>
       {printMode && <style>{'@media print { @page { size: 95mm 13mm; margin: 0; } }'}</style>}
       <header>
-        <Link href="/modules/traceability/labels">Generate ID</Link>
+        <Link href={`/modules/traceability/labels?ns=${encodeURIComponent(labels[0]?.namespace ?? 'NG')}`}>
+          Generate ID ({labels[0]?.namespace ?? 'NG'})
+        </Link>
         <h1>{batch ? `Pratinjau batch ${batch}` : `Pratinjau ${labels[0].id}`}</h1>
         <p>Media 95 mm · Label 20 × 10 mm · 4 kolom · Celah 3 mm horizontal dan vertikal</p>
         {printMode && <>

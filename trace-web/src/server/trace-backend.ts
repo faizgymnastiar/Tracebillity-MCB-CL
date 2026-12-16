@@ -213,9 +213,9 @@ export function listRecords(query: RecordsQuery, context?: OperatorContext | nul
   });
 }
 
-/** Ringkasan stok label internal NG + kondisi sequence penerbitan (Fase 2). */
-export function getLabelSummary(context?: OperatorContext | null): Promise<LabelStockSummary> {
-  return getJson<LabelStockSummary>('/api/v1/labels', { context });
+/** Ringkasan stok label terpisah per namespace (NG, INNER, OUTER) + kondisi sequence penerbitan. */
+export function getLabelSummary(context?: OperatorContext | null, namespace?: string): Promise<LabelStockSummary> {
+  return getJson<LabelStockSummary>('/api/v1/labels', { context, query: { namespace } });
 }
 
 /** Ringkasan karantina/rework/OK akhir untuk layar Fase 3. */

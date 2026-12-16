@@ -542,6 +542,7 @@ export interface ColumnCatalogItem {
 // Fase 2 — stok label QR internal NG, job cetak, dan sequence penerbitan.
 // ---------------------------------------------------------------------------
 
+export type LabelNamespace = 'NG' | 'INNER' | 'OUTER';
 export type LabelStatus = 'AVAILABLE' | 'BOUND' | 'VOID';
 export type PrintJobKind = 'FIRST' | 'REPRINT';
 export type PrintChannel = 'NICELABEL_CSV' | 'DIRECT_PRINTER';
@@ -614,7 +615,19 @@ export interface LabelSequenceState {
   ledgerError?: string | null;
 }
 
+export interface LabelNamespaceStock {
+  namespace: LabelNamespace;
+  totalLabels: number;
+  availableStock: number;
+  boundStock: number;
+  totalBatches: number;
+  pendingConfirmationJobs: number;
+  nextValue: number;
+  consistent: boolean;
+}
+
 export interface LabelStockSummary {
+  namespace?: LabelNamespace;
   usbPrintEnabled?: boolean;
   totalLabels: number;
   availableStock: number;
@@ -623,6 +636,7 @@ export interface LabelStockSummary {
   totalPrintJobs: number;
   pendingConfirmationJobs: number;
   sequence: LabelSequenceState;
+  namespaces?: LabelNamespaceStock[];
 }
 
 export interface GenerateBatchResult {

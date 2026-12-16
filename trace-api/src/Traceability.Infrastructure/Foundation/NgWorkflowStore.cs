@@ -246,7 +246,7 @@ public sealed class NgWorkflowStore
             InsertKey(connection, cmd);
 
             var labelStatus = Sql.ScalarText(connection,
-                "SELECT status FROM ng_labels WHERE id = @id;", ("@id", cmd.LabelId));
+                "SELECT status FROM ng_labels WHERE id = @id AND namespace = 'NG';", ("@id", cmd.LabelId));
             if (labelStatus is null)
             {
                 throw FoundationErrors.Conflict("LABEL_UNKNOWN",
@@ -268,7 +268,7 @@ public sealed class NgWorkflowStore
             // paralel tidak mungkin sama-sama berhasil mengikat label yang sama.
             var bound = Sql.ExecuteCount(connection,
                 "UPDATE ng_labels SET status = 'BOUND', bound_serial = @serial, bound_at_utc = @now " +
-                "WHERE id = @id AND status = 'AVAILABLE';",
+                "WHERE id = @id AND namespace = 'NG' AND status = 'AVAILABLE';",
                 ("@serial", cmd.Serial), ("@now", cmd.NowUtc), ("@id", cmd.LabelId));
             if (bound != 1)
             {
@@ -562,7 +562,7 @@ public sealed class NgWorkflowStore
             }
 
             var labelStatus = Sql.ScalarText(connection,
-                "SELECT status FROM ng_labels WHERE id = @id;", ("@id", cmd.LabelId));
+                "SELECT status FROM ng_labels WHERE id = @id AND namespace = 'NG';", ("@id", cmd.LabelId));
             if (labelStatus is null)
             {
                 throw FoundationErrors.Conflict("LABEL_UNKNOWN",

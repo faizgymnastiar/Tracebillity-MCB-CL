@@ -26,30 +26,31 @@ public sealed class LabelController : BaseApiController
         _configuration = configuration;
     }
 
-    public sealed record ReconcileRequest(long? ObservedMaxSeq, string? Note);
+    public sealed record ReconcileRequest(long? ObservedMaxSeq, string? Note, string? Namespace);
 
     // -----------------------------------------------------------------------
     // Baca
     // -----------------------------------------------------------------------
 
     [HttpGet]
-    public IActionResult Summary()
+    public IActionResult Summary([FromQuery] string? @namespace)
     {
         RequireCaller(PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
-        var summary = _labels.GetSummary();
+        var summary = _labels.GetSummary(@namespace);
         summary.UsbPrintEnabled = _configuration.GetValue<bool>("Trace:UsbPrint:Enabled");
         return Ok(summary);
     }
 
     [HttpGet("sequence")]
-    public IActionResult Sequence()
+    public IActionResult Sequence([FromQuery] string? @namespace)
     {
         RequireCaller(PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
-        return Ok(_labels.GetSequenceState());
+        return Ok(_labels.GetSequenceState(@namespace));
     }
 
     [HttpGet("batches")]
     public IActionResult Batches(
+        [FromQuery] string? @namespace,
         [FromQuery] string? search,
         [FromQuery] string? from,
         [FromQuery] string? to,
@@ -59,6 +60,7 @@ public sealed class LabelController : BaseApiController
         RequireCaller(PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
         return Ok(_labels.ListBatches(new LabelBatchQuery
         {
+            Namespace = @namespace,
             Search = search,
             From = from,
             To = to,
@@ -77,13 +79,14 @@ public sealed class LabelController : BaseApiController
 
     [HttpGet("labels")]
     public IActionResult Labels(
+        [FromQuery] string? @namespace,
         [FromQuery] string? batchId,
         [FromQuery] string? status,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50)
     {
         RequireCaller(PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
-        return Ok(_labels.ListLabels(batchId, status, page, pageSize));
+        return Ok(_labels.ListLabels(batchId, status, page, pageSize, @namespace));
     }
 
     /// <summary>Verifikasi hasil scan: payload/ID internal → record label (bukti cetak balik).</summary>
@@ -98,14 +101,15 @@ public sealed class LabelController : BaseApiController
     }
 
     [HttpGet("resolve")]
-    public IActionResult Resolve([FromQuery] string value)
+    public IActionResult Resolve([FromQuery] string value, [FromQuery] string? @namespace)
     {
         RequireCaller(PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
-        return Ok(_labels.ResolveScan(value));
+        return Ok(_labels.ResolveScan(value, @namespace));
     }
 
     [HttpGet("print-jobs")]
     public IActionResult PrintJobs(
+        [FromQuery] string? @namespace,
         [FromQuery] string? batchId,
         [FromQuery] string? status,
         [FromQuery] string? from,
@@ -116,6 +120,7 @@ public sealed class LabelController : BaseApiController
         RequireCaller(PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
         return Ok(_labels.ListPrintJobs(new PrintJobQuery
         {
+            Namespace = @namespace,
             BatchId = batchId,
             Status = status,
             From = from,
@@ -177,6 +182,10 @@ public sealed class LabelController : BaseApiController
     public IActionResult Reconcile([FromBody] ReconcileRequest request)
     {
         var caller = RequireCaller(PermissionCatalog.PrintManage);
-        return Ok(_labels.ReconcileSequence(caller, request.ObservedMaxSeq, request.Note ?? string.Empty));
+        return Ok(_labels.ReconcileSequence(
+            caller,
+            request.ObservedMaxSeq,
+            request.Note ?? string.Empty,
+            request.Namespace));
     }
 }

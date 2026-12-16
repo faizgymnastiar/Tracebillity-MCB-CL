@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.Data.Common;
+using System.Globalization;
 using Traceability.Domain;
 
 namespace Traceability.Infrastructure.Foundation;
@@ -26,8 +26,8 @@ internal sealed class SequenceReuseDetectedException : Exception
 }
 
 /// <summary>
-/// Akses data stok label QR internal (Fase 2). Alokasi ID memakai sequence DB di
-/// dalam satu transaksi, sehingga batch + label selalu utuh atau tidak sama sekali.
+/// Akses data stok label QR internal terpisah per namespace (NG, INNER, OUTER).
+/// Alokasi ID memakai sequence DB per namespace di dalam satu transaksi atomik.
 /// </summary>
 public sealed class LabelStore
 {
@@ -62,64 +62,69 @@ public sealed class LabelStore
     public LabelIssuanceLedger Ledger => _ledger;
 
     // -----------------------------------------------------------------------
-    // Sequence penerbitan
+    // Sequence penerbitan (terpisah per namespace: NG, INNER, OUTER)
     // -----------------------------------------------------------------------
 
-    public (long NextValue, long MaxLabelSeq) ReadSequence()
+    public (long NextValue, long MaxLabelSeq) ReadSequence(string ns)
     {
+        var canonical = CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
         var next = Sql.ScalarLong(connection,
-            "SELECT next_value FROM label_sequences WHERE name = @name;", ("@name", NgLabelRules.Namespace));
-        var max = Sql.ScalarLong(connection, "SELECT COALESCE(MAX(seq), 0) FROM ng_labels;");
-        return (next, max);
+            "SELECT COALESCE((SELECT next_value FROM label_sequences WHERE name = @name), 1);",
+            ("@name", canonical));
+        var max = Sql.ScalarLong(connection,
+            "SELECT COALESCE(MAX(seq), 0) FROM ng_labels WHERE namespace = @name;",
+            ("@name", canonical));
+        return (Math.Max(1, next), max);
     }
 
     /// <summary>
-    /// Naikkan next_value sampai di atas batas tertinggi yang pernah diterbitkan.
-    /// Tidak pernah menurunkan nilai — sequence global tidak di-reset.
+    /// Naikkan next_value sampai di atas batas tertinggi yang pernah diterbitkan untuk namespace tersebut.
     /// </summary>
-    public long RaiseNextValue(long requiredHighWaterSeq, string nowUtc)
+    public long RaiseNextValue(string ns, long requiredHighWaterSeq, string nowUtc)
     {
+        var canonical = CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
+        EnsureSequenceRowInTx(connection, canonical, nowUtc);
         var current = Sql.ScalarLong(connection,
-            "SELECT next_value FROM label_sequences WHERE name = @name;", ("@name", NgLabelRules.Namespace));
+            "SELECT next_value FROM label_sequences WHERE name = @name;", ("@name", canonical));
         var target = Math.Max(current, requiredHighWaterSeq + 1);
         if (target != current)
         {
             Sql.Execute(connection,
                 "UPDATE label_sequences SET next_value = @target, updated_at_utc = @now WHERE name = @name;",
-                ("@target", target), ("@now", nowUtc), ("@name", NgLabelRules.Namespace));
+                ("@target", target), ("@now", nowUtc), ("@name", canonical));
         }
 
         transaction.Commit();
         return target;
     }
 
-    /// <summary>Baris sequence boleh hilang akibat restore DB lama — dipulihkan tanpa mengubah lantai.</summary>
-    public void EnsureSequenceRow(string nowUtc)
+    /// <summary>Pastikan baris sequence tersedia untuk namespace yang diminta.</summary>
+    public void EnsureSequenceRow(string ns, string nowUtc)
     {
+        var canonical = CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
-        var exists = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM label_sequences WHERE name = @name;", ("@name", NgLabelRules.Namespace));
-        if (exists == 0)
-        {
-            Sql.Execute(connection,
-                "INSERT INTO label_sequences (name, next_value, updated_at_utc) VALUES (@name, 1, @now);",
-                ("@name", NgLabelRules.Namespace), ("@now", nowUtc));
-        }
+        using var transaction = Sql.BeginWrite(connection);
+        EnsureSequenceRowInTx(connection, canonical, nowUtc);
+        transaction.Commit();
+    }
+
+    private static void EnsureSequenceRowInTx(DbConnection connection, string canonical, string nowUtc)
+    {
+        Sql.Execute(connection,
+            "INSERT INTO label_sequences (name, next_value, updated_at_utc) VALUES (@name, 1, @now) " +
+            "ON CONFLICT (name) DO NOTHING;",
+            ("@name", canonical), ("@now", nowUtc));
     }
 
     // -----------------------------------------------------------------------
     // Batch & label
     // -----------------------------------------------------------------------
 
-    /// <summary>
-    /// Alokasi blok digit lalu simpan batch + label dalam satu transaksi, diikuti
-    /// penulisan catatan penerbitan sebelum commit. Kegagalan di titik mana pun
-    /// membatalkan seluruh batch (tidak ada batch parsial); celah digit dibiarkan.
-    /// </summary>
     public LabelAllocationResult Allocate(
+        string ns,
         int quantity,
         string note,
         string idempotencyKey,
@@ -127,30 +132,31 @@ public sealed class LabelStore
         string accountId,
         string actorName)
     {
+        var canonical = CanonicalNamespace(ns);
         var now = DateTimeOffset.UtcNow.ToString("O");
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
 
         try
         {
-            var firstSeq = AllocateBlock(connection, quantity, now);
+            EnsureSequenceRowInTx(connection, canonical, now);
+            var firstSeq = AllocateBlock(connection, canonical, quantity, now);
             var lastSeq = firstSeq + quantity - 1;
 
-            // Penyangga terakhir: digit yang sudah tercatat tidak pernah diterbitkan ulang.
             var alreadyTaken = Sql.ScalarLong(connection,
-                "SELECT COUNT(1) FROM ng_labels WHERE seq BETWEEN @first AND @last;",
-                ("@first", firstSeq), ("@last", lastSeq));
+                "SELECT COUNT(1) FROM ng_labels WHERE namespace = @namespace AND seq BETWEEN @first AND @last;",
+                ("@namespace", canonical), ("@first", firstSeq), ("@last", lastSeq));
             if (alreadyTaken > 0)
             {
                 throw new SequenceReuseDetectedException(firstSeq, lastSeq);
             }
 
-            var batchId = BuildBatchId(firstSeq);
+            var batchId = StockLabelRules.BuildBatchId(canonical, firstSeq);
             Sql.Execute(connection,
                 "INSERT INTO label_batches (id, namespace, quantity, first_seq, last_seq, note, " +
                 "created_by_account_id, created_by_name, created_at_utc, idempotency_key, request_hash) " +
                 "VALUES (@id, @namespace, @quantity, @first, @last, @note, @accountId, @actor, @created, @key, @hash);",
-                ("@id", batchId), ("@namespace", NgLabelRules.Namespace), ("@quantity", quantity),
+                ("@id", batchId), ("@namespace", canonical), ("@quantity", quantity),
                 ("@first", firstSeq), ("@last", lastSeq), ("@note", note),
                 ("@accountId", accountId), ("@actor", actorName), ("@created", now),
                 ("@key", idempotencyKey), ("@hash", requestHash));
@@ -160,13 +166,11 @@ public sealed class LabelStore
                 Sql.Execute(connection,
                     "INSERT INTO ng_labels (id, seq, namespace, payload, batch_id, status, created_at_utc) " +
                     "VALUES (@id, @seq, @namespace, @payload, @batchId, 'AVAILABLE', @created);",
-                    ("@id", NgLabelRules.BuildLabelId(seq)), ("@seq", seq),
-                    ("@namespace", NgLabelRules.Namespace), ("@payload", NgLabelRules.BuildPayload(seq)),
+                    ("@id", StockLabelRules.BuildLabelId(canonical, seq)), ("@seq", seq),
+                    ("@namespace", canonical), ("@payload", StockLabelRules.BuildPayload(canonical, seq)),
                     ("@batchId", batchId), ("@created", now));
             }
 
-            // Ditulis sebelum commit: ledger tidak boleh tertinggal dari DB, sebaliknya
-            // baris yatim hanya menambah celah (diizinkan) dan tidak menerbitkan ulang ID.
             _ledger.Append(batchId, firstSeq, lastSeq, actorName);
 
             transaction.Commit();
@@ -233,46 +237,55 @@ public sealed class LabelStore
     }
 
     public (List<LabelBatchRecord> Items, int Total) QueryBatches(
-        string? search, string? fromUtc, string? toUtc, int page, int pageSize)
+        string? ns, string? search, string? fromUtc, string? toUtc, int page, int pageSize)
     {
+        var canonicalNs = string.IsNullOrWhiteSpace(ns) ? null : CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
         var where = BuildBatchWhere(search);
         var total = Sql.ScalarLong(connection,
             $"SELECT COUNT(1) FROM label_batches b {where}",
-            ("@like", LikeTerm(search)), ("@from", fromUtc), ("@to", toUtc));
+            ("@namespace", canonicalNs), ("@like", LikeTerm(search)), ("@from", fromUtc), ("@to", toUtc));
 
         var rows = Sql.ReadList(connection,
             $"{BatchSelect} {where} ORDER BY b.created_at_utc DESC, b.id DESC LIMIT @limit OFFSET @offset;",
             MapBatch,
-            ("@like", LikeTerm(search)), ("@from", fromUtc), ("@to", toUtc),
+            ("@namespace", canonicalNs), ("@like", LikeTerm(search)), ("@from", fromUtc), ("@to", toUtc),
             ("@limit", pageSize), ("@offset", (page - 1) * pageSize));
 
         return (rows, (int)total);
     }
 
     public (List<NgLabelRecord> Items, int Total) QueryLabels(
-        string? batchId, string? status, int page, int pageSize)
+        string? ns, string? batchId, string? status, int page, int pageSize)
     {
+        var canonicalNs = string.IsNullOrWhiteSpace(ns) ? null : CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
-        var where = "WHERE (@batchId IS NULL OR batch_id = @batchId) " +
+        var where = "WHERE (@namespace IS NULL OR namespace = @namespace) " +
+                    "AND (@batchId IS NULL OR batch_id = @batchId) " +
                     "AND (@status IS NULL OR status = @status)";
         var total = Sql.ScalarLong(connection,
             $"SELECT COUNT(1) FROM ng_labels {where}",
-            ("@batchId", batchId), ("@status", status));
+            ("@namespace", canonicalNs), ("@batchId", batchId), ("@status", status));
         var rows = Sql.ReadList(connection,
             $"{LabelSelect} {where} ORDER BY seq DESC LIMIT @limit OFFSET @offset;",
             MapLabel,
-            ("@batchId", batchId), ("@status", status),
+            ("@namespace", canonicalNs), ("@batchId", batchId), ("@status", status),
             ("@limit", pageSize), ("@offset", (page - 1) * pageSize));
         return (rows, (int)total);
     }
 
-    public (int Total, int Available, int Bound) StockTotals()
+    public (int Total, int Available, int Bound) StockTotals(string ns)
     {
+        var canonical = CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
-        var total = Sql.ScalarLong(connection, "SELECT COUNT(1) FROM ng_labels;");
-        var available = Sql.ScalarLong(connection, "SELECT COUNT(1) FROM ng_labels WHERE status = 'AVAILABLE';");
-        var bound = Sql.ScalarLong(connection, "SELECT COUNT(1) FROM ng_labels WHERE status = 'BOUND';");
+        var total = Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM ng_labels WHERE namespace = @namespace;", ("@namespace", canonical));
+        var available = Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM ng_labels WHERE namespace = @namespace AND status = 'AVAILABLE';",
+            ("@namespace", canonical));
+        var bound = Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM ng_labels WHERE namespace = @namespace AND status = 'BOUND';",
+            ("@namespace", canonical));
         return ((int)total, (int)available, (int)bound);
     }
 
@@ -287,7 +300,6 @@ public sealed class LabelStore
     // Job cetak
     // -----------------------------------------------------------------------
 
-    /// <summary>True bila sebagian label ini pernah masuk job — percobaan berikutnya REPRINT.</summary>
     public bool HasPrintedBefore(string batchId, IReadOnlyList<string> labelIds)
     {
         if (labelIds.Count == 0) return false;
@@ -303,7 +315,6 @@ public sealed class LabelStore
         return found > 0;
     }
 
-    /// <summary>Simpan job + subset label atomik. Tabrakan kunci idempotensi mengembalikan job lama.</summary>
     public (PrintJobRecord Job, bool Reused) InsertJob(PrintJobRecord job)
     {
         using var connection = _db.OpenConnection();
@@ -360,14 +371,24 @@ public sealed class LabelStore
     }
 
     public (List<PrintJobRecord> Items, int Total) QueryJobs(
-        string? batchId, string? status, string? fromUtc, string? toUtc, int page, int pageSize)
+        string? ns, string? batchId, string? status, string? fromUtc, string? toUtc, int page, int pageSize)
     {
+        var canonicalNs = string.IsNullOrWhiteSpace(ns) ? null : CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
-        var where = "WHERE (@batchId IS NULL OR batch_id = @batchId) " +
+        var where = "WHERE (@namespace IS NULL OR EXISTS (" +
+                    "SELECT 1 FROM label_batches b WHERE b.id = print_jobs.batch_id AND b.namespace = @namespace)) " +
+                    "AND (@batchId IS NULL OR batch_id = @batchId) " +
                     "AND (@status IS NULL OR status = @status) " +
                     "AND (@from IS NULL OR requested_at_utc >= @from) " +
                     "AND (@to IS NULL OR requested_at_utc < @to)";
-        var parameters = new (string, object?)[] { ("@batchId", batchId), ("@status", status), ("@from", fromUtc), ("@to", toUtc) };
+        var parameters = new (string, object?)[]
+        {
+            ("@namespace", canonicalNs),
+            ("@batchId", batchId),
+            ("@status", status),
+            ("@from", fromUtc),
+            ("@to", toUtc),
+        };
         var total = Sql.ScalarLong(connection, $"SELECT COUNT(1) FROM print_jobs {where};", parameters);
         var rows = Sql.ReadList(connection,
             $"{JobSelect} {where} ORDER BY requested_at_utc DESC, id DESC LIMIT @limit OFFSET @offset;",
@@ -397,10 +418,6 @@ public sealed class LabelStore
             MapLabel, ("@jobId", jobId));
     }
 
-    /// <summary>
-    /// Operator mencatat hasil cetak fisik. Hanya label bernilai PRINTED yang
-    /// menandai stok sebagai tercetak; ekspor CSV tanpa konfirmasi tidak mengubah apa pun.
-    /// </summary>
     public PrintJobRecord ConfirmJob(
         string jobId,
         string status,
@@ -453,39 +470,47 @@ public sealed class LabelStore
         }
     }
 
-    public (int Jobs, int Pending) JobTotals()
+    public (int Jobs, int Pending) JobTotals(string ns)
     {
+        var canonical = CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
-        var jobs = Sql.ScalarLong(connection, "SELECT COUNT(1) FROM print_jobs;");
-        var pending = Sql.ScalarLong(connection, "SELECT COUNT(1) FROM print_jobs WHERE status = 'EXPORTED';");
+        var jobs = Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM print_jobs j JOIN label_batches b ON b.id = j.batch_id WHERE b.namespace = @namespace;",
+            ("@namespace", canonical));
+        var pending = Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM print_jobs j JOIN label_batches b ON b.id = j.batch_id " +
+            "WHERE b.namespace = @namespace AND j.status = 'EXPORTED';",
+            ("@namespace", canonical));
         return ((int)jobs, (int)pending);
     }
 
-    /// <summary>Jumlah batch yang pernah diterbitkan (indikator pertumbuhan stok).</summary>
-    public int CountBatches()
+    public int CountBatches(string ns)
     {
+        var canonical = CanonicalNamespace(ns);
         using var connection = _db.OpenConnection();
-        return (int)Sql.ScalarLong(connection, "SELECT COUNT(1) FROM label_batches;");
+        return (int)Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM label_batches WHERE namespace = @namespace;", ("@namespace", canonical));
     }
 
     // -----------------------------------------------------------------------
     // Internal
     // -----------------------------------------------------------------------
 
-    private static long AllocateBlock(DbConnection connection, int quantity, string nowUtc)
+    private static string CanonicalNamespace(string? ns) =>
+        StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Ng;
+
+    private static long AllocateBlock(DbConnection connection, string canonical, int quantity, string nowUtc)
     {
-        // UPDATE lebih dulu mengambil lock transaksi tulis, sehingga permintaan paralel
-        // tidak pernah memperoleh blok digit yang sama.
         Sql.Execute(connection,
             "UPDATE label_sequences SET next_value = next_value + @quantity, updated_at_utc = @now WHERE name = @name;",
-            ("@quantity", quantity), ("@now", nowUtc), ("@name", NgLabelRules.Namespace));
+            ("@quantity", quantity), ("@now", nowUtc), ("@name", canonical));
         return Sql.ScalarLong(connection,
             "SELECT next_value - @quantity FROM label_sequences WHERE name = @name;",
-            ("@quantity", quantity), ("@name", NgLabelRules.Namespace));
+            ("@quantity", quantity), ("@name", canonical));
     }
 
     public static string BuildBatchId(long firstSeq) =>
-        "LB-" + firstSeq.ToString("D6", CultureInfo.InvariantCulture);
+        StockLabelRules.BuildBatchId(StockLabelRules.Ng, firstSeq);
 
     private LabelBatchRecord? ReadBatch(DbConnection connection, string? batchId, string? idempotencyKey)
     {
@@ -505,7 +530,7 @@ public sealed class LabelStore
 
     private static string BuildBatchWhere(string? search)
     {
-        var clauses = new List<string>();
+        var clauses = new List<string> { "(@namespace IS NULL OR b.namespace = @namespace)" };
         if (!string.IsNullOrWhiteSpace(search))
         {
             clauses.Add("(lower(b.id) LIKE lower(@like) ESCAPE '\\' OR lower(b.note) LIKE lower(@like) ESCAPE '\\' " +
@@ -590,11 +615,11 @@ public sealed class LabelStore
         }
         catch (InvalidOperationException)
         {
-            // Transaksi sudah diselesaikan (auto-rollback); tidak ada yang perlu dibatalkan.
+            // Transaksi sudah diselesaikan.
         }
         catch (DbException)
         {
-            // Koneksi sudah ditutup/di-dispose; rollback tidak dapat lagi dilakukan.
+            // Koneksi sudah ditutup/di-dispose.
         }
     }
 }

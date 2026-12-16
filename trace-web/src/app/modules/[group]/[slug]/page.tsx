@@ -1,6 +1,6 @@
 import { notFound, redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
-import type { ScanMode } from '@/types';
+import type { LabelNamespace, ScanMode } from '@/types';
 import { AppShell } from '@/components/layout/AppShell';
 import { ApiOfflineNotice } from '@/components/ui/ApiOfflineNotice';
 import { PackingHistory, PackingWorkspace } from '@/components/traceability/PackingWorkspace';
@@ -59,6 +59,11 @@ function firstValue(value: string | string[] | undefined): string {
 function parseMode(value: string): ScanMode {
   const normalized = value.toUpperCase();
   return normalized === 'NG' || normalized === 'REWORK' ? normalized : 'OK';
+}
+
+function parseNamespace(value: string): LabelNamespace {
+  const normalized = value.trim().toUpperCase();
+  return normalized === 'INNER' || normalized === 'OUTER' ? normalized : 'NG';
 }
 
 export default async function ModulePage({ params, searchParams }: ModulePageProps) {
@@ -142,16 +147,18 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     );
   }
 
-  // Fase 2: layar stok label — butuh hak generate/cetak atau hak baca riwayat.
+  // Fase 2: layar stok label (NG, INNER, OUTER terpisah) — butuh hak generate/cetak atau hak baca riwayat.
   if (slug === 'labels') {
     if (!profile.authenticated) redirect('/login');
     const canManage = profile.permissions.includes(PERMISSIONS.label);
     if (!canManage && !profile.permissions.includes(PERMISSIONS.history)) redirect('/');
     if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
-    const stock = await getLabelSummary(context);
+    const initialNamespace = parseNamespace(firstValue(query.ns));
+    const stock = await getLabelSummary(context, initialNamespace);
     return shell(
       <LabelStockWorkspace
         initialSummary={stock}
+        initialNamespace={initialNamespace}
         canManage={canManage}
         title={getNavLabelBySlug('labels', 'Generate ID')}
       />,

@@ -3,12 +3,13 @@ import { proxyJson } from '@/server/trace-proxy';
 
 export const dynamic = 'force-dynamic';
 
-/** Riwayat job cetak (filter batch/status/tanggal + pagination) dan pembuatan job baru. */
+/** Riwayat job cetak terpisah per namespace (filter batch/status/tanggal + pagination). */
 export async function GET(request: Request): Promise<NextResponse> {
   const { searchParams } = new URL(request.url);
   return proxyJson('/api/v1/labels/print-jobs', {
     requireOperator: true,
     query: {
+      namespace: searchParams.get('namespace') ?? '',
       batchId: searchParams.get('batchId') ?? '',
       status: searchParams.get('status') ?? '',
       from: searchParams.get('from') ?? '',

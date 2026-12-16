@@ -56,7 +56,7 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
         icon: 'print',
         requiredPermission: 'traceability.label',
         apiEndpoint: '/api/v1/labels/batches',
-        description: 'Stok label QR internal NG, ekspor CSV NiceLabel, dan riwayat cetak',
+        description: 'Generate ID, batch, dan stok QR terpisah untuk Label NG, Inner Box, dan Outer Box',
       },
       {
         slug: 'packing-inner',

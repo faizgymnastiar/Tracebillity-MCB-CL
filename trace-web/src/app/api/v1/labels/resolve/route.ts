@@ -8,6 +8,9 @@ export async function GET(request: Request): Promise<NextResponse> {
   const { searchParams } = new URL(request.url);
   return proxyJson('/api/v1/labels/resolve', {
     requireOperator: true,
-    query: { value: searchParams.get('value') ?? '' },
+    query: {
+      value: searchParams.get('value') ?? '',
+      namespace: searchParams.get('namespace') ?? '',
+    },
   });
 }

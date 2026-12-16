@@ -1,15 +1,15 @@
 using System.Globalization;
+using Traceability.Domain;
 
 namespace Traceability.Infrastructure.Foundation;
 
 /// <summary>
 /// Catatan penerbitan label yang disimpan DI LUAR file database (append-only).
-/// Fungsinya hanya satu: menjadi lantai (floor) batas tertinggi digit yang pernah
-/// diterbitkan, sehingga restore backup yang tertinggal tidak dapat menerbitkan
-/// ulang ID yang mungkin masih beredar di lantai produksi (Fase 2 langkah 6).
+/// Menjadi lantai (floor) batas tertinggi digit per namespace (NG, INNER, OUTER)
+/// sehingga restore backup yang tertinggal tidak menerbitkan ulang ID yang beredar.
 ///
 /// Baris:  {waktuUtc}|{batchId}|{firstSeq}|{lastSeq}|{pelaku}
-/// Baris rekonsiliasi memakai batchId "RECONCILE".
+/// Baris rekonsiliasi memakai batchId "RECONCILE" (NG) atau "RECONCILE:{NAMESPACE}".
 /// </summary>
 public sealed class LabelIssuanceLedger
 {
@@ -26,9 +26,13 @@ public sealed class LabelIssuanceLedger
     public string Path => _path;
     public bool Exists => File.Exists(_path);
 
-    /// <summary>Batas tertinggi yang tercatat. Null + pesan error bila berkas tidak terbaca.</summary>
-    public long? TryReadHighWater(out string? error)
+    public long? TryReadHighWater(out string? error) =>
+        TryReadHighWater(StockLabelRules.Ng, out error);
+
+    /// <summary>Batas tertinggi yang tercatat untuk namespace tertentu. Null bila berkas belum ada/tidak terbaca.</summary>
+    public long? TryReadHighWater(string ns, out string? error)
     {
+        var canonical = StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Ng;
         error = null;
         if (!Exists) return null;
 
@@ -37,7 +41,12 @@ public sealed class LabelIssuanceLedger
             var max = 0L;
             foreach (var line in File.ReadLines(_path))
             {
-                if (TryReadLastSeq(line, out var lastSeq) && lastSeq > max) max = lastSeq;
+                if (TryReadEntry(line, out var entryNs, out var lastSeq) &&
+                    string.Equals(entryNs, canonical, StringComparison.Ordinal) &&
+                    lastSeq > max)
+                {
+                    max = lastSeq;
+                }
             }
 
             return max;
@@ -70,25 +79,38 @@ public sealed class LabelIssuanceLedger
         }
     }
 
-    public void AppendReconciliation(long highWaterSeq, string actor, string note)
+    public void AppendReconciliation(string ns, long highWaterSeq, string actor, string note)
     {
-        Append("RECONCILE", 0, highWaterSeq, string.IsNullOrWhiteSpace(note) ? actor : $"{actor} — {note}");
+        var canonical = StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Ng;
+        var marker = canonical == StockLabelRules.Ng ? "RECONCILE" : $"RECONCILE:{canonical}";
+        Append(marker, 0, highWaterSeq, string.IsNullOrWhiteSpace(note) ? actor : $"{actor} — {note}");
     }
 
-    private static bool TryReadLastSeq(string line, out long lastSeq)
+    private static bool TryReadEntry(string line, out string ns, out long lastSeq)
     {
+        ns = StockLabelRules.Ng;
         lastSeq = 0;
         var parts = line.Split('|');
-        // Format baru: waktu|batch|first|last|aktor ; baris rusak dilewati (hanya floor).
         if (parts.Length < 4) return false;
+        ns = NamespaceOfBatchMarker(parts[1]);
         return long.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out lastSeq);
+    }
+
+    private static string NamespaceOfBatchMarker(string marker)
+    {
+        var trimmed = marker.Trim();
+        if (trimmed.StartsWith("LB-INNER-", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("RECONCILE:INNER", StringComparison.OrdinalIgnoreCase))
+            return StockLabelRules.Inner;
+        if (trimmed.StartsWith("LB-OUTER-", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("RECONCILE:OUTER", StringComparison.OrdinalIgnoreCase))
+            return StockLabelRules.Outer;
+        return StockLabelRules.Ng;
     }
 
     private static string Sanitize(string? value)
     {
         var text = (value ?? string.Empty).Trim();
-        // Kolom ke-2 dipakai sebagai penanda jenis baris, jadi kata kuncinya tidak boleh
-        // muncul di nama pelaku; pemisah kolom dan ganti baris dinetralkan.
         if (text.Contains("RECONCILE", StringComparison.OrdinalIgnoreCase))
         {
             text = text.Replace("RECONCILE", "rekonsiliasi", StringComparison.OrdinalIgnoreCase);

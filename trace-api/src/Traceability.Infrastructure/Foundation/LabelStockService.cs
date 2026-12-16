@@ -8,9 +8,9 @@ using Traceability.Domain;
 namespace Traceability.Infrastructure.Foundation;
 
 /// <summary>
-/// Stok label QR internal NG (Fase 2). ID dialokasikan dari sequence DB yang tidak
-/// pernah diulang, batch + label tersimpan atomik, dan permintaan ulang dengan kunci
-/// idempotensi yang sama mengembalikan batch lama tanpa menambah digit.
+/// Stok label QR terpisah per namespace: NG, INNER, dan OUTER.
+/// ID dialokasikan dari sequence DB per namespace yang tidak pernah diulang,
+/// batch + label tersimpan atomik, dan idempoten terhadap kunci idempotensi.
 /// </summary>
 public sealed class LabelStockService : ILabelStockService
 {
@@ -38,37 +38,62 @@ public sealed class LabelStockService : ILabelStockService
     // Baca
     // -----------------------------------------------------------------------
 
-    public LabelStockSummaryDto GetSummary()
+    public LabelStockSummaryDto GetSummary(string? ns = null)
     {
-        var (total, available, bound) = _store.StockTotals();
-        var (jobs, pending) = _store.JobTotals();
+        var canonical = RequireValidNamespace(ns);
+        var (total, available, bound) = _store.StockTotals(canonical);
+        var (jobs, pending) = _store.JobTotals(canonical);
+        var activeSequence = GetSequenceState(canonical);
+
+        var namespaces = StockLabelRules.AllNamespaces.Select(item =>
+        {
+            var (itemTotal, itemAvailable, itemBound) = _store.StockTotals(item);
+            var (_, itemPending) = _store.JobTotals(item);
+            var seqState = string.Equals(item, canonical, StringComparison.Ordinal)
+                ? activeSequence
+                : GetSequenceState(item);
+            return new LabelNamespaceStockDto
+            {
+                Namespace = item,
+                TotalLabels = itemTotal,
+                AvailableStock = itemAvailable,
+                BoundStock = itemBound,
+                TotalBatches = _store.CountBatches(item),
+                PendingConfirmationJobs = itemPending,
+                NextValue = seqState.NextValue,
+                Consistent = seqState.Consistent,
+            };
+        }).ToList();
+
         return new LabelStockSummaryDto
         {
+            Namespace = canonical,
             TotalLabels = total,
             AvailableStock = available,
             BoundStock = bound,
-            TotalBatches = _store.CountBatches(),
+            TotalBatches = _store.CountBatches(canonical),
             TotalPrintJobs = jobs,
             PendingConfirmationJobs = pending,
-            Sequence = GetSequenceState(),
+            Sequence = activeSequence,
+            Namespaces = namespaces,
         };
     }
 
-    public LabelSequenceStateDto GetSequenceState()
+    public LabelSequenceStateDto GetSequenceState(string? ns = null)
     {
-        var (next, maxLabelSeq) = _store.ReadSequence();
-        var ledgerHigh = _store.Ledger.TryReadHighWater(out var ledgerError);
+        var canonical = RequireValidNamespace(ns);
+        var (next, maxLabelSeq) = _store.ReadSequence(canonical);
+        var ledgerHigh = _store.Ledger.TryReadHighWater(canonical, out var ledgerError);
         var ledgerMax = ledgerHigh ?? 0;
         var highWater = Math.Max(Math.Max(next - 1, maxLabelSeq), ledgerMax);
 
         return new LabelSequenceStateDto
         {
-            Name = NgLabelRules.Namespace,
+            Name = canonical,
             NextValue = next,
             MaxLabelSeq = maxLabelSeq,
             LedgerMaxSeq = ledgerMax,
             HighWaterSeq = highWater,
-            // Konsisten bila tidak ada digit di luar DB yang belum tercakup next_value.
             Consistent = ledgerMax <= next - 1 && maxLabelSeq <= next - 1,
             LedgerPath = _store.Ledger.Path,
             LedgerError = ledgerError,
@@ -77,10 +102,13 @@ public sealed class LabelStockService : ILabelStockService
 
     public PagedResult<LabelBatchDto> ListBatches(LabelBatchQuery query)
     {
+        var canonical = string.IsNullOrWhiteSpace(query.Namespace)
+            ? StockLabelRules.Ng
+            : RequireValidNamespace(query.Namespace);
         ApplyDayRange(query.From, query.To, out var fromUtc, out var toUtc);
         var page = ClampPage(query.Page);
         var pageSize = ClampSize(query.PageSize, 25, 200);
-        var (items, total) = _store.QueryBatches(query.Search, fromUtc, toUtc, page, pageSize);
+        var (items, total) = _store.QueryBatches(canonical, query.Search, fromUtc, toUtc, page, pageSize);
         return Page(items.Select(ToBatchDto).ToList(), total, page, pageSize);
     }
 
@@ -91,12 +119,19 @@ public sealed class LabelStockService : ILabelStockService
         {
             Batch = ToBatchDto(batch),
             Labels = _store.LabelsOfBatch(batch.Id, labelLimit).Select(ToLabelDto).ToList(),
-            PrintJobs = _store.QueryJobs(batch.Id, null, null, null, 1, 100).Items.Select(ToJobDto).ToList(),
+            PrintJobs = _store.QueryJobs(batch.Namespace, batch.Id, null, null, null, 1, 100)
+                .Items.Select(ToJobDto).ToList(),
         };
     }
 
-    public PagedResult<NgLabelDto> ListLabels(string? batchId, string? status, int page, int pageSize)
+    public PagedResult<NgLabelDto> ListLabels(
+        string? batchId,
+        string? status,
+        int page,
+        int pageSize,
+        string? ns = null)
     {
+        var canonical = string.IsNullOrWhiteSpace(ns) ? null : RequireValidNamespace(ns);
         if (!string.IsNullOrWhiteSpace(status) && !LabelStatus.IsKnown(status))
         {
             throw FoundationErrors.BadRequest("LABEL_STATUS", $"Status label \"{status}\" tidak dikenal.");
@@ -106,12 +141,19 @@ public sealed class LabelStockService : ILabelStockService
         var pageNumber = ClampPage(page);
         var size = ClampSize(pageSize, 50, 500);
         var (items, total) = _store.QueryLabels(
-            string.IsNullOrWhiteSpace(batchId) ? null : batchId.Trim(), normalizedStatus, pageNumber, size);
+            canonical,
+            string.IsNullOrWhiteSpace(batchId) ? null : batchId.Trim(),
+            normalizedStatus,
+            pageNumber,
+            size);
         return Page(items.Select(ToLabelDto).ToList(), total, pageNumber, size);
     }
 
     public PagedResult<PrintJobDto> ListPrintJobs(PrintJobQuery query)
     {
+        var canonical = string.IsNullOrWhiteSpace(query.Namespace)
+            ? StockLabelRules.Ng
+            : RequireValidNamespace(query.Namespace);
         if (!string.IsNullOrWhiteSpace(query.Status) && !PrintJobStatus.IsKnown(query.Status))
         {
             throw FoundationErrors.BadRequest("PRINT_STATUS", $"Status job \"{query.Status}\" tidak dikenal.");
@@ -122,8 +164,13 @@ public sealed class LabelStockService : ILabelStockService
         var size = ClampSize(query.PageSize, 25, 200);
         var normalizedStatus = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim().ToUpperInvariant();
         var (items, total) = _store.QueryJobs(
+            canonical,
             string.IsNullOrWhiteSpace(query.BatchId) ? null : query.BatchId.Trim(),
-            normalizedStatus, fromUtc, toUtc, pageNumber, size);
+            normalizedStatus,
+            fromUtc,
+            toUtc,
+            pageNumber,
+            size);
         return Page(items.Select(ToJobDto).ToList(), total, pageNumber, size);
     }
 
@@ -133,7 +180,7 @@ public sealed class LabelStockService : ILabelStockService
         return ToJobDto(job);
     }
 
-    public NgLabelDto ResolveScan(string payloadOrId)
+    public NgLabelDto ResolveScan(string payloadOrId, string? expectedNamespace = null)
     {
         var text = (payloadOrId ?? string.Empty).Trim();
         if (text.Length == 0)
@@ -141,13 +188,22 @@ public sealed class LabelStockService : ILabelStockService
             throw FoundationErrors.BadRequest("LABEL_SCAN", "Payload hasil scan kosong.");
         }
 
-        var labelId = NgLabelRules.NormalizeLabelId(text);
-        if (labelId is null)
+        var expected = string.IsNullOrWhiteSpace(expectedNamespace)
+            ? null
+            : RequireValidNamespace(expectedNamespace);
+
+        if (!StockLabelRules.TryParse(text, out var actualNs, out _, out var labelId, out _))
         {
+            var sampleNs = expected ?? StockLabelRules.Ng;
             throw FoundationErrors.BadRequest("QR_NOT_INTERNAL",
-                QrClassifier.MismatchMessage(QrPayloadKind.InternalLabel, QrClassifier.Classify(text)) +
-                $" Label internal memakai awalan {NgLabelRules.PayloadPrefix}"
-                + $" (contoh {NgLabelRules.BuildPayload(1)}).");
+                $"Payload bukan label stok valid. Gunakan format {StockLabelRules.PayloadPrefix(sampleNs)}000001 " +
+                $"atau {StockLabelRules.IdPrefix(sampleNs)}000001.");
+        }
+
+        if (expected is not null && !string.Equals(actualNs, expected, StringComparison.Ordinal))
+        {
+            throw FoundationErrors.BadRequest("LABEL_NAMESPACE_MISMATCH",
+                $"Label {labelId} berjenis {actualNs}; tab aktif sedang memeriksa stok {expected}.");
         }
 
         var record = _store.FindLabel(labelId)
@@ -156,11 +212,12 @@ public sealed class LabelStockService : ILabelStockService
     }
 
     // -----------------------------------------------------------------------
-    // Generate batch (idempoten + atomik)
+    // Generate batch (idempoten + atomik per namespace)
     // -----------------------------------------------------------------------
 
     public GenerateBatchResultDto Generate(CallerPrincipal caller, GenerateBatchInput input)
     {
+        var canonical = RequireValidNamespace(input.Namespace);
         var quantity = input.Quantity;
         if (quantity <= 0)
         {
@@ -189,27 +246,26 @@ public sealed class LabelStockService : ILabelStockService
         }
 
         var note = TrimNote(input.Note);
-        var requestHash = BuildRequestHash(quantity, note);
+        var requestHash = BuildRequestHash(canonical, quantity, note);
 
-        // Penyangga restore: selama catatan penerbitan belum pasti mengenal batas tertinggi
-        // yang pernah keluar, tidak ada ID baru yang boleh diterbitkan.
-        AssertSequenceSafe();
+        AssertSequenceSafe(canonical);
 
         LabelAllocationResult allocation;
         try
         {
-            allocation = _store.Allocate(quantity, note, idempotencyKey, requestHash,
+            allocation = _store.Allocate(canonical, quantity, note, idempotencyKey, requestHash,
                 caller.AccountId, DisplayActor(caller));
         }
         catch (SequenceReuseDetectedException exception)
         {
-            // Digit pernah tercatat: naikkan lantai supaya permintaan berikutnya tidak bertabrakan.
-            _store.RaiseNextValue(exception.LastSeq, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            _store.RaiseNextValue(canonical, exception.LastSeq,
+                DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
             throw FoundationErrors.Conflict("SEQUENCE_REUSE",
-                $"Sequence {exception.FirstSeq}..{exception.LastSeq} ternyata sudah pernah diterbitkan. " +
+                $"Sequence {canonical} {exception.FirstSeq}..{exception.LastSeq} ternyata sudah pernah diterbitkan. " +
                 "Batas tertinggi telah dinaikkan otomatis; ulangi permintaan generate.");
         }
-        catch (PostgresException exception) when (exception.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable)
+        catch (PostgresException exception) when (exception.SqlState is PostgresErrorCodes.SerializationFailure
+            or PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable)
         {
             throw FoundationErrors.Conflict("DB_BUSY",
                 "Database sedang dipakai transaksi lain. Silakan ulangi permintaan generate.");
@@ -220,7 +276,6 @@ public sealed class LabelStockService : ILabelStockService
                 $"Catatan penerbitan tidak dapat ditulis ({exception.Message}); batch dibatalkan seluruhnya.");
         }
 
-        // Key sama + isi berbeda = permintaan berbeda; jangan kembalikan batch lama.
         if (allocation.Reused && !string.Equals(allocation.Batch.RequestHash, requestHash, StringComparison.Ordinal))
         {
             throw FoundationErrors.Conflict("IDEMPOTENCY_CONFLICT",
@@ -233,7 +288,7 @@ public sealed class LabelStockService : ILabelStockService
             Batch = ToBatchDto(allocation.Batch),
             Labels = _store.LabelsOfBatch(allocation.Batch.Id, 0).Select(ToLabelDto).ToList(),
             Reused = allocation.Reused,
-            Sequence = GetSequenceState(),
+            Sequence = GetSequenceState(canonical),
             MaxPerRequest = maxPerRequest,
         };
     }
@@ -247,10 +302,12 @@ public sealed class LabelStockService : ILabelStockService
         var batchId = (input.BatchId ?? string.Empty).Trim();
         if (batchId.Length == 0)
         {
-            throw FoundationErrors.BadRequest("LABEL_BATCH_REQUIRED", "Batch label wajib dipilih untuk membuat job cetak.");
+            throw FoundationErrors.BadRequest("LABEL_BATCH_REQUIRED",
+                "Batch label wajib dipilih untuk membuat job cetak.");
         }
 
-        var batch = _store.FindBatch(batchId) ?? throw FoundationErrors.NotFound($"Batch {batchId} tidak ditemukan.");
+        var batch = _store.FindBatch(batchId)
+            ?? throw FoundationErrors.NotFound($"Batch {batchId} tidak ditemukan.");
 
         var requestedIds = (input.LabelIds ?? new List<string>())
             .Select(id => (id ?? string.Empty).Trim())
@@ -279,7 +336,8 @@ public sealed class LabelStockService : ILabelStockService
 
         if (targets.Count == 0)
         {
-            throw FoundationErrors.BadRequest("LABEL_EMPTY_BATCH", $"Batch {batch.Id} tidak punya label untuk dicetak.");
+            throw FoundationErrors.BadRequest("LABEL_EMPTY_BATCH",
+                $"Batch {batch.Id} tidak punya label untuk dicetak.");
         }
 
         if (targets.Count > Math.Max(1, _options.LabelMaxPerRequest))
@@ -321,7 +379,8 @@ public sealed class LabelStockService : ILabelStockService
             RequestedByName = DisplayActor(caller),
             RequestedAtUtc = now.ToString("O", CultureInfo.InvariantCulture),
             ExportFilename = PrintChannel.Normalize(input.Channel) == PrintChannel.DirectPrinter
-                ? null : BuildExportFilename(batch.Id, kind, now),
+                ? null
+                : BuildExportFilename(batch.Namespace, batch.Id, kind, now),
             Note = TrimNote(input.Note),
             IdempotencyKey = idempotencyKey,
             LabelIds = labelIds,
@@ -350,7 +409,9 @@ public sealed class LabelStockService : ILabelStockService
                 $"Job {job.Id} sudah dikonfirmasi pada {job.ConfirmedAtUtc}. Buat job cetak ulang bila perlu.");
         }
 
-        var status = string.IsNullOrWhiteSpace(input.Status) ? PrintJobStatus.Confirmed : input.Status.Trim().ToUpperInvariant();
+        var status = string.IsNullOrWhiteSpace(input.Status)
+            ? PrintJobStatus.Confirmed
+            : input.Status.Trim().ToUpperInvariant();
         if (!PrintJobStatus.IsKnown(status) || status == PrintJobStatus.Exported)
         {
             throw FoundationErrors.BadRequest("PRINT_STATUS",
@@ -432,9 +493,14 @@ public sealed class LabelStockService : ILabelStockService
     // Rekonsiliasi sequence (prosedur restore)
     // -----------------------------------------------------------------------
 
-    public LabelSequenceStateDto ReconcileSequence(CallerPrincipal caller, long? observedMaxSeq, string note)
+    public LabelSequenceStateDto ReconcileSequence(
+        CallerPrincipal caller,
+        long? observedMaxSeq,
+        string note,
+        string? ns = null)
     {
-        var state = GetSequenceState();
+        var canonical = RequireValidNamespace(ns);
+        var state = GetSequenceState(canonical);
         var floor = Math.Max(state.MaxLabelSeq, state.LedgerMaxSeq);
         if (observedMaxSeq is { } observed)
         {
@@ -448,42 +514,48 @@ public sealed class LabelStockService : ILabelStockService
         }
 
         var text = TrimNote(string.IsNullOrWhiteSpace(note)
-            ? $"Rekonsiliasi oleh {DisplayActor(caller)}"
+            ? $"Rekonsiliasi {canonical} oleh {DisplayActor(caller)}"
             : note);
 
         if (state.NextValue > floor)
         {
-            // Tidak ada yang perlu dinaikkan; tetap catat keputusan rekonsiliasi.
-            _store.Ledger.AppendReconciliation(floor, DisplayActor(caller), text);
-            return GetSequenceState();
+            _store.Ledger.AppendReconciliation(canonical, floor, DisplayActor(caller), text);
+            return GetSequenceState(canonical);
         }
 
         var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-        _store.EnsureSequenceRow(now);
-        _store.RaiseNextValue(floor, now);
-        _store.Ledger.AppendReconciliation(floor, DisplayActor(caller), text);
-        return GetSequenceState();
+        _store.EnsureSequenceRow(canonical, now);
+        _store.RaiseNextValue(canonical, floor, now);
+        _store.Ledger.AppendReconciliation(canonical, floor, DisplayActor(caller), text);
+        return GetSequenceState(canonical);
     }
 
     // -----------------------------------------------------------------------
     // Internal
     // -----------------------------------------------------------------------
 
-    private void AssertSequenceSafe()
+    private static string RequireValidNamespace(string? raw)
     {
-        var state = GetSequenceState();
+        var canonical = StockLabelRules.NormalizeNamespace(raw);
+        return canonical ?? throw FoundationErrors.BadRequest("LABEL_NAMESPACE",
+            $"Namespace label \"{raw}\" tidak dikenal. Gunakan NG, INNER, atau OUTER.");
+    }
+
+    private void AssertSequenceSafe(string canonical)
+    {
+        var state = GetSequenceState(canonical);
         if (state.Consistent) return;
 
         throw FoundationErrors.Conflict("SEQUENCE_LAG",
-            "Sequence penerbitan tertinggal dari batas tertinggi yang pernah diterbitkan " +
+            $"Sequence penerbitan {canonical} tertinggal dari batas tertinggi yang pernah diterbitkan " +
             $"(next_value {state.NextValue}, tertinggi {state.HighWaterSeq} dari record label/catatan penerbitan). " +
-            "Generate dihentikan sampai dilakukan rekonsiliasi sequence (lihat prosedur restore).");
+            "Generate dihentikan sampai dilakukan rekonsiliasi sequence.");
     }
 
-    private static string BuildRequestHash(int quantity, string note)
+    private static string BuildRequestHash(string canonical, int quantity, string note)
     {
-        var canonical = string.Join('|', NgLabelRules.Namespace, quantity.ToString(CultureInfo.InvariantCulture), note);
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+        var payload = string.Join('|', canonical, quantity.ToString(CultureInfo.InvariantCulture), note);
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return Convert.ToHexString(digest).ToLowerInvariant();
     }
 
@@ -502,23 +574,26 @@ public sealed class LabelStockService : ILabelStockService
         return text.Length > MaxIdempotencyKeyLength ? text[..MaxIdempotencyKeyLength] : text;
     }
 
-    private static string BuildExportFilename(string batchId, string kind, DateTimeOffset at)
+    private static string BuildExportFilename(string ns, string batchId, string kind, DateTimeOffset at)
     {
         var stamp = Wib.ToLocal(at).ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        return $"NG-labels_{batchId}_{kind.ToLowerInvariant()}_{stamp}.csv";
+        return $"{ns}-labels_{batchId}_{kind.ToLowerInvariant()}_{stamp}.csv";
     }
 
-    private static LabelCsvExport BuildCsv(IReadOnlyList<NgLabelRecord> labels, LabelBatchRecord batch, PrintJobRecord job)
+    private static LabelCsvExport BuildCsv(
+        IReadOnlyList<NgLabelRecord> labels,
+        LabelBatchRecord batch,
+        PrintJobRecord job)
     {
-        // Nama berkas diturunkan dari waktu + jenis job, sehingga ekspor ulang untuk job
-        // yang sama selalu menghasilkan nama dan isi yang identik.
         var parsed = DateTimeOffset.TryParse(job.RequestedAtUtc, CultureInfo.InvariantCulture,
             DateTimeStyles.RoundtripKind, out var requested);
-        var filename = BuildExportFilename(job.BatchId, job.Kind, parsed ? requested : DateTimeOffset.UtcNow);
+        var filename = BuildExportFilename(
+            batch.Namespace,
+            job.BatchId,
+            job.Kind,
+            parsed ? requested : DateTimeOffset.UtcNow);
 
         var builder = new StringBuilder();
-        // Baris selalu berakhir CRLF tanpa bergantung OS server, sehingga ekspor job yang sama
-        // menghasilkan byte identik bila dijalankan ulang di mesin/container berbeda.
         builder.Append(string.Join(",", CsvColumns)).Append("\r\n");
         foreach (var label in labels)
         {
@@ -547,7 +622,6 @@ public sealed class LabelStockService : ILabelStockService
         };
     }
 
-    /// <summary>Sel CSV: selalu berquote agar payload dengan titik/koma tidak diurai ulang.</summary>
     private static string Csv(string? value)
     {
         var text = value ?? string.Empty;

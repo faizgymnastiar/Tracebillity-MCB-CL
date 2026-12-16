@@ -1,7 +1,5 @@
 'use client';
 
-import { scanInputProps } from '@/lib/scanInput';
-import { ScanCodePreview } from './ScanCodePreview';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type {
@@ -9,6 +7,8 @@ import type {
   GenerateBatchResult,
   LabelBatchDetail,
   LabelBatchInfo,
+  LabelNamespace,
+  LabelNamespaceStock,
   LabelSequenceState,
   LabelStockSummary,
   NgLabelInfo,
@@ -18,17 +18,20 @@ import type {
 } from '@/types';
 import type { Tone } from '@/components/ui/SharedUi';
 import { cn } from '@/lib/cn';
-import { downloadTextFile } from '@/lib/download';
 import { formatWibDateTime } from '@/lib/datetime';
+import { downloadTextFile } from '@/lib/download';
 import { formatNumber } from '@/lib/formatters';
+import { scanInputProps } from '@/lib/scanInput';
 import { DataTable } from '@/components/ui/DataTable';
 import { Icon } from '@/components/ui/Icon';
 import { EmptyState, KpiCard, Notice, PageHeader, Panel, StatusBadge } from '@/components/ui/SharedUi';
+import { ScanCodePreview } from './ScanCodePreview';
 
 type TabKey = 'generate' | 'batches' | 'print' | 'verify';
 
 interface LabelStockWorkspaceProps {
   initialSummary: LabelStockSummary;
+  initialNamespace?: LabelNamespace;
   /** Hak print.manage dari backend; layar tetap memanggil API agar penolakan terjadi di server. */
   canManage: boolean;
   title?: string;
@@ -47,9 +50,75 @@ interface JobFilters {
   to: string;
 }
 
+interface NamespaceMeta {
+  key: LabelNamespace;
+  label: string;
+  shortLabel: string;
+  eyebrow: string;
+  subtitle: string;
+  sampleId: string;
+  samplePayload: string;
+  sampleBatch: string;
+  boundColumnLabel: string;
+  boundKpiLabel: string;
+  boundKpiMeta: string;
+  notePlaceholder: string;
+  regexHint: string;
+}
+
+const NAMESPACE_ORDER: LabelNamespace[] = ['NG', 'INNER', 'OUTER'];
+
+const NAMESPACE_META: Record<LabelNamespace, NamespaceMeta> = {
+  NG: {
+    key: 'NG',
+    label: 'Label NG',
+    shortLabel: 'NG',
+    eyebrow: 'TRACEABILITY • STOK LABEL QR NG',
+    subtitle: 'Stiker QR internal unit karantina NG (sinkron Scan NG & OK Akhir)',
+    sampleId: 'NG-000001',
+    samplePayload: 'NG:000001',
+    sampleBatch: 'LB-000001',
+    boundColumnLabel: 'Terikat serial',
+    boundKpiLabel: 'Terikat unit',
+    boundKpiMeta: 'Dipakai pada Scan NG / Rework',
+    notePlaceholder: 'mis. stok awal lini NG, maks. 200 karakter',
+    regexHint: '^NG:\\d{6,}$',
+  },
+  INNER: {
+    key: 'INNER',
+    label: 'Label Inner Box',
+    shortLabel: 'Inner',
+    eyebrow: 'TRACEABILITY • STOK LABEL QR INNER BOX',
+    subtitle: 'QR kemasan inner box terpisah (sinkron otomatis dengan Packing Inner)',
+    sampleId: 'INNER-000001',
+    samplePayload: 'INNER:000001',
+    sampleBatch: 'LB-INNER-000001',
+    boundColumnLabel: 'Terikat WO / Outer',
+    boundKpiLabel: 'Terpakai Inner',
+    boundKpiMeta: 'Terikat box pada Packing Inner',
+    notePlaceholder: 'mis. stok label inner box, maks. 200 karakter',
+    regexHint: '^INNER:\\d{6,}$',
+  },
+  OUTER: {
+    key: 'OUTER',
+    label: 'Label Outer Box',
+    shortLabel: 'Outer',
+    eyebrow: 'TRACEABILITY • STOK LABEL QR OUTER BOX',
+    subtitle: 'QR kemasan outer box terpisah (sinkron otomatis dengan Packing Outer)',
+    sampleId: 'OUTER-000001',
+    samplePayload: 'OUTER:000001',
+    sampleBatch: 'LB-OUTER-000001',
+    boundColumnLabel: 'Terikat WO',
+    boundKpiLabel: 'Terpakai Outer',
+    boundKpiMeta: 'Terikat karton pada Packing Outer',
+    notePlaceholder: 'mis. stok label outer box, maks. 200 karakter',
+    regexHint: '^OUTER:\\d{6,}$',
+  },
+};
+
 const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
-  { key: 'generate', label: 'Generate ID', hint: 'Alokasi nomor batch dari sequence database' },
-  { key: 'batches', label: 'Batch & stok', hint: 'Daftar batch, rincian ID, dan stok lintas WO' },
+  { key: 'generate', label: 'Generate ID', hint: 'Alokasi nomor batch dari sequence database per kategori' },
+  { key: 'batches', label: 'Batch & stok', hint: 'Daftar batch, rincian ID, dan stok terpisah per kategori' },
   { key: 'print', label: 'Cetak & riwayat', hint: 'Ekspor CSV NiceLabel dan catat hasil cetak fisik' },
   { key: 'verify', label: 'Verifikasi scan', hint: 'Bukti cetak balik: payload hasil scan → record label' },
 ];
@@ -62,13 +131,6 @@ const JOB_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'CONFIRMED', label: 'Terkonfirmasi' },
   { value: 'UNKNOWN', label: 'Tidak pasti' },
   { value: 'FAILED', label: 'Gagal' },
-];
-
-const LABEL_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: '', label: 'Semua status' },
-  { value: 'AVAILABLE', label: 'Stok tersedia' },
-  { value: 'BOUND', label: 'Terikat unit' },
-  { value: 'VOID', label: 'Dibatalkan' },
 ];
 
 const CONFIRM_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
@@ -86,7 +148,6 @@ async function readError(response: Response, fallback: string): Promise<string> 
   }
 }
 
-/** Kunci idempotensi: satu percobaan generate = satu kunci, dipakai ulang saat kirim ulang. */
 function makeIdempotencyKey(prefix: string): string {
   const random =
     globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -111,15 +172,18 @@ function countChip(label: string, count: number): string {
 }
 
 /**
- * Layar "Generate ID" (Fase 2) — stok label QR internal NG.
- * Column identitas CSV dan kontrak payload dibuat di backend; layar ini hanya
- * memanggil /api/v1/labels/** sehingga penolakan hak akses tetap terbukti di server.
+ * Layar "Generate ID" — sistem generate, batch, dan stok terpisah untuk:
+ * 1) Label NG (NG:000001)
+ * 2) Label Inner Box (INNER:000001) — sinkron dengan Packing Inner
+ * 3) Label Outer Box (OUTER:000001) — sinkron dengan Packing Outer
  */
 export function LabelStockWorkspace({
   initialSummary,
+  initialNamespace = 'NG',
   canManage,
   title = 'Generate ID',
 }: LabelStockWorkspaceProps) {
+  const [activeNs, setActiveNs] = useState<LabelNamespace>(initialNamespace);
   const [tab, setTab] = useState<TabKey>(canManage ? 'generate' : 'batches');
   const [summary, setSummary] = useState<LabelStockSummary>(initialSummary);
   const [error, setError] = useState('');
@@ -128,7 +192,7 @@ export function LabelStockWorkspace({
 
   const [quantity, setQuantity] = useState('50');
   const [note, setNote] = useState('');
-  const [idempotencyKey, setIdempotencyKey] = useState(() => makeIdempotencyKey('GEN'));
+  const [idempotencyKey, setIdempotencyKey] = useState(() => makeIdempotencyKey(`GEN-${initialNamespace}`));
   const pendingPrint = useRef<{ signature: string; key: string } | null>(null);
   const [generated, setGenerated] = useState<GenerateBatchResult | null>(null);
 
@@ -154,25 +218,30 @@ export function LabelStockWorkspace({
 
   const [scanValue, setScanValue] = useState('');
   const verifyInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (tab === 'verify') verifyInput.current?.focus();
-  }, [tab]);
   const [resolved, setResolved] = useState<NgLabelInfo | null>(null);
   const [scanError, setScanError] = useState('');
 
-  const refreshSummary = useCallback(async (): Promise<void> => {
+  const nsMeta = NAMESPACE_META[activeNs];
+
+  useEffect(() => {
+    if (tab === 'verify') verifyInput.current?.focus();
+  }, [tab, activeNs]);
+
+  const refreshSummary = useCallback(async (ns: LabelNamespace): Promise<void> => {
     try {
-      const response = await fetch('/api/v1/labels', { cache: 'no-store' });
+      const query = new URLSearchParams({ namespace: ns });
+      const response = await fetch(`/api/v1/labels?${query.toString()}`, { cache: 'no-store' });
       if (response.ok) setSummary((await response.json()) as LabelStockSummary);
     } catch {
       // Server label sedang mati: ringkasan terakhir tetap ditampilkan.
     }
   }, []);
 
-  const loadBatches = useCallback(async (page: number, filters: BatchFilters): Promise<void> => {
+  const loadBatches = useCallback(async (ns: LabelNamespace, page: number, filters: BatchFilters): Promise<void> => {
     setBatchBusy(true);
     try {
       const query = new URLSearchParams({
+        namespace: ns,
         search: filters.search,
         from: filters.from,
         to: filters.to,
@@ -192,10 +261,11 @@ export function LabelStockWorkspace({
     }
   }, []);
 
-  const loadJobs = useCallback(async (page: number, filters: JobFilters): Promise<void> => {
+  const loadJobs = useCallback(async (ns: LabelNamespace, page: number, filters: JobFilters): Promise<void> => {
     setJobBusy(true);
     try {
       const query = new URLSearchParams({
+        namespace: ns,
         batchId: filters.batchId,
         status: filters.status,
         from: filters.from,
@@ -235,10 +305,34 @@ export function LabelStockWorkspace({
   }, []);
 
   useEffect(() => {
-    void loadBatches(1, { search: '', from: '', to: '' });
-    void loadJobs(1, { batchId: '', status: '', from: '', to: '' });
-    void refreshSummary();
-  }, [loadBatches, loadJobs, refreshSummary]);
+    const emptyBatch = { search: '', from: '', to: '' };
+    const emptyJob = { batchId: '', status: '', from: '', to: '' };
+    setBatchFilters(emptyBatch);
+    setJobFilters(emptyJob);
+    setBatchPage(1);
+    setJobPage(1);
+    void refreshSummary(activeNs);
+    void loadBatches(activeNs, 1, emptyBatch);
+    void loadJobs(activeNs, 1, emptyJob);
+  }, [activeNs, loadBatches, loadJobs, refreshSummary]);
+
+  const switchNamespace = (nextNs: LabelNamespace): void => {
+    if (nextNs === activeNs) return;
+    setActiveNs(nextNs);
+    setError('');
+    setNotice('');
+    setNote('');
+    setIdempotencyKey(makeIdempotencyKey(`GEN-${nextNs}`));
+    setGenerated(null);
+    setDetail(null);
+    setSelected([]);
+    setActiveJob(null);
+    setScanValue('');
+    setResolved(null);
+    setScanError('');
+    setReconcileSeq('');
+    setReconcileNote('');
+  };
 
   // -------------------------------------------------------------------------
   // Tindakan
@@ -253,10 +347,15 @@ export function LabelStockWorkspace({
       const response = await fetch('/api/v1/labels/batches', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ quantity: Number.parseInt(quantity, 10), note, idempotencyKey }),
+        body: JSON.stringify({
+          namespace: activeNs,
+          quantity: Number.parseInt(quantity, 10),
+          note,
+          idempotencyKey,
+        }),
       });
       if (!response.ok) {
-        setError(await readError(response, 'Generate batch label ditolak.'));
+        setError(await readError(response, `Generate batch ${nsMeta.label} ditolak.`));
         return;
       }
       const result = (await response.json()) as GenerateBatchResult;
@@ -266,11 +365,11 @@ export function LabelStockWorkspace({
       const last = result.labels[result.labels.length - 1]?.id ?? result.batch.id;
       setNotice(
         result.reused
-          ? `Permintaan ulang dengan kunci yang sama mengembalikan batch ${result.batch.id} — tidak ada batch tambahan.`
-          : `Batch ${result.batch.id} diterbitkan: ${formatNumber(result.batch.quantity)} label ${first} … ${last}.`,
+          ? `Permintaan ulang dengan kunci sama mengembalikan batch ${result.batch.id} — tanpa batch tambahan.`
+          : `Batch ${nsMeta.label} ${result.batch.id} diterbitkan: ${formatNumber(result.batch.quantity)} ID (${first} … ${last}).`,
       );
-      if (!result.reused) setIdempotencyKey(makeIdempotencyKey('GEN'));
-      await Promise.all([refreshSummary(), loadBatches(batchPage, batchFilters)]);
+      if (!result.reused) setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`));
+      await Promise.all([refreshSummary(activeNs), loadBatches(activeNs, batchPage, batchFilters)]);
     } catch {
       setError('Tidak dapat menghubungi server label.');
     } finally {
@@ -288,6 +387,7 @@ export function LabelStockWorkspace({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
+          namespace: activeNs,
           observedMaxSeq: reconcileSeq.trim() === '' ? null : Number.parseInt(reconcileSeq, 10),
           note: reconcileNote,
         }),
@@ -300,10 +400,11 @@ export function LabelStockWorkspace({
       setSummary((current) => ({ ...current, sequence: state }));
       setNotice(
         state.consistent
-          ? `Sequence aman: nilai berikutnya ${formatNumber(state.nextValue)} (batas tertinggi ${formatNumber(state.highWaterSeq)}).`
-          : 'Rekonsiliasi dicatat, tetapi sequence belum konsisten. Periksa catatan penerbitan di luar file basis data.',
+          ? `Sequence ${activeNs} aman: nilai berikutnya ${formatNumber(state.nextValue)} (batas tertinggi ${formatNumber(state.highWaterSeq)}).`
+          : `Rekonsiliasi ${activeNs} dicatat, tetapi sequence belum konsisten.`,
       );
       setReconcileSeq('');
+      await refreshSummary(activeNs);
     } catch {
       setError('Tidak dapat menghubungi server label.');
     } finally {
@@ -351,16 +452,16 @@ export function LabelStockWorkspace({
       setConfirmStatus('CONFIRMED');
       setConfirmCount('');
       setConfirmNote('');
-      setNotice(channel === 'DIRECT_PRINTER'
-        ? `Job USB ${result.job.id} dibuat. Masukkan ID ini di komponen cetak Windows untuk mengirimnya ke printer.`
-        :
-        `Job ${result.job.kind === 'REPRINT' ? 'cetak ulang' : 'cetak pertama'} ${result.job.quantity} label dibuat`
-          + `${result.exportFilename ? ` dan ${result.exportFilename} diunduh` : ''}. `
-          + 'Label belum dihitung tercetak — catat hasil cetak fisik setelah keluar dari NiceLabel.',
+      setNotice(
+        channel === 'DIRECT_PRINTER'
+          ? `Job USB ${result.job.id} dibuat. Masukkan ID ini di komponen cetak Windows untuk mengirimnya ke printer.`
+          : `Job ${result.job.kind === 'REPRINT' ? 'cetak ulang' : 'cetak pertama'} ${result.job.quantity} label dibuat`
+            + `${result.exportFilename ? ` dan ${result.exportFilename} diunduh` : ''}. `
+            + 'Catat hasil cetak fisik setelah keluar dari NiceLabel.',
       );
       await Promise.all([
-        refreshSummary(),
-        loadJobs(jobPage, jobFilters),
+        refreshSummary(activeNs),
+        loadJobs(activeNs, jobPage, jobFilters),
         openBatch(batchId),
       ]);
     } catch {
@@ -402,8 +503,8 @@ export function LabelStockWorkspace({
           : `Job ditandai ${job.status}; jumlah tercetak tidak bertambah. Buat job cetak ulang bila perlu.`,
       );
       await Promise.all([
-        refreshSummary(),
-        loadJobs(jobPage, jobFilters),
+        refreshSummary(activeNs),
+        loadJobs(activeNs, jobPage, jobFilters),
         detail ? openBatch(detail.batch.id) : Promise.resolve(),
       ]);
     } catch {
@@ -426,8 +527,8 @@ export function LabelStockWorkspace({
         UNKNOWN: 'Hasil belum pasti. Periksa antrean dan label fisik sebelum cetak ulang.',
       };
       setNotice(messages[state] ?? state);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Status USB gagal dimuat.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Status USB gagal dimuat.');
     }
   };
 
@@ -439,10 +540,10 @@ export function LabelStockWorkspace({
     setScanError('');
     setResolved(null);
     try {
-      const query = new URLSearchParams({ value: scanValue });
+      const query = new URLSearchParams({ value: scanValue, namespace: activeNs });
       const response = await fetch(`/api/v1/labels/resolve?${query.toString()}`, { cache: 'no-store' });
       if (!response.ok) {
-        setScanError(await readError(response, 'Payload bukan label internal NG atau tidak ditemukan.'));
+        setScanError(await readError(response, `Payload bukan ${nsMeta.label} atau belum diterbitkan.`));
         return;
       }
       setResolved((await response.json()) as NgLabelInfo);
@@ -471,12 +572,18 @@ export function LabelStockWorkspace({
     {
       key: 'id',
       label: 'Batch',
-      defaultWidth: 132,
+      defaultWidth: 152,
       render: (row) => (
         <button type="button" className="mono" style={{ fontWeight: 600 }} onClick={() => void openBatch(row.id)}>
           {row.id}
         </button>
       ),
+    },
+    {
+      key: 'namespace',
+      label: 'Kategori',
+      defaultWidth: 92,
+      render: (row) => <StatusBadge tone="neutral">{row.namespace}</StatusBadge>,
     },
     {
       key: 'quantity',
@@ -488,7 +595,7 @@ export function LabelStockWorkspace({
     {
       key: 'firstSeq',
       label: 'Rentang ID',
-      defaultWidth: 190,
+      defaultWidth: 210,
       render: (row) => (
         <span className="mono">
           {row.namespace}-{String(row.firstSeq).padStart(6, '0')} … {row.namespace}-{String(row.lastSeq).padStart(6, '0')}
@@ -502,7 +609,7 @@ export function LabelStockWorkspace({
       defaultWidth: 76,
       render: (row) => formatNumber(row.availableCount),
     },
-    { key: 'boundCount', label: 'Terikat', align: 'right', defaultWidth: 84 },
+    { key: 'boundCount', label: 'Terpakai', align: 'right', defaultWidth: 88 },
     { key: 'printJobCount', label: 'Job', align: 'right', defaultWidth: 68 },
     { key: 'confirmedPrintCount', label: 'Tercetak', align: 'right', defaultWidth: 92 },
     { key: 'createdByName', label: 'Dibuat oleh', defaultWidth: 150 },
@@ -531,14 +638,18 @@ export function LabelStockWorkspace({
         />
       ),
     },
-    { key: 'id', label: 'ID label', defaultWidth: 128 },
+    { key: 'id', label: 'ID label', defaultWidth: 142 },
     {
       key: 'payload',
       label: 'Payload QR',
-      defaultWidth: 175,
+      defaultWidth: 185,
       render: (row) => (
-        <a href={`/labels/preview?label=${encodeURIComponent(row.id)}`} target="_blank"
-          rel="noopener noreferrer" aria-label={`Lihat QR ${row.id} di tab baru`}>
+        <a
+          href={`/labels/preview?label=${encodeURIComponent(row.id)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Lihat QR ${row.id} di tab baru`}
+        >
           {row.payload} · Lihat QR
         </a>
       ),
@@ -551,8 +662,8 @@ export function LabelStockWorkspace({
     },
     {
       key: 'boundSerial',
-      label: 'Terikat serial',
-      defaultWidth: 180,
+      label: nsMeta.boundColumnLabel,
+      defaultWidth: 195,
       render: (row) => row.boundSerial ?? '—',
     },
     { key: 'printedCount', label: 'Kali tercetak', align: 'right', defaultWidth: 118 },
@@ -574,7 +685,7 @@ export function LabelStockWorkspace({
     {
       key: 'batchId',
       label: 'Batch',
-      defaultWidth: 124,
+      defaultWidth: 148,
       render: (row) => (
         <button type="button" className="mono" onClick={() => void openBatch(row.batchId)}>
           {row.batchId}
@@ -640,30 +751,72 @@ export function LabelStockWorkspace({
   const batchTotalPages = batches?.totalPages ?? 1;
   const jobTotalPages = jobs?.totalPages ?? 1;
 
+  const nsLookup = new Map<LabelNamespace, LabelNamespaceStock>();
+  for (const item of summary.namespaces ?? []) {
+    nsLookup.set(item.namespace, item);
+  }
+
   return (
     <>
       <PageHeader
-        eyebrow="TRACEABILITY • STOK LABEL QR NG"
+        eyebrow={nsMeta.eyebrow}
         title={title}
         description={
-          `Stok label internal lintas WO: ${formatNumber(summary.availableStock)} tersedia dari `
-          + `${formatNumber(summary.totalLabels)} ID terbit. Satu ID hanya boleh terikat satu unit.`
+          `${nsMeta.subtitle} — ${formatNumber(summary.availableStock)} stok tersedia dari `
+          + `${formatNumber(summary.totalLabels)} ID ${activeNs} terbit.`
         }
         actions={
           <div className="panel-actions">
             <StatusBadge tone={sequence.consistent ? 'ok' : 'ng'}>
-              Sequence {sequence.consistent ? 'AMAN' : 'PERLU REKONSILIASI'}
+              Sequence {activeNs} {sequence.consistent ? 'AMAN' : 'PERLU REKONSILIASI'}
             </StatusBadge>
-            <button type="button" onClick={() => void Promise.all([
-              refreshSummary(),
-              loadBatches(batchPage, batchFilters),
-              loadJobs(jobPage, jobFilters),
-            ])} disabled={batchBusy || jobBusy}>
+            <button
+              type="button"
+              onClick={() => void Promise.all([
+                refreshSummary(activeNs),
+                loadBatches(activeNs, batchPage, batchFilters),
+                loadJobs(activeNs, jobPage, jobFilters),
+              ])}
+              disabled={batchBusy || jobBusy}
+            >
               <Icon name="refresh" size={14} /> Muat ulang
             </button>
           </div>
         }
       />
+
+      {/* Pemilih kategori terpisah: NG, INNER, dan OUTER dengan ringkasan stok masing-masing */}
+      <div className="label-ns-grid" role="tablist" aria-label="Kategori stok dan generate ID">
+        {NAMESPACE_ORDER.map((nsKey) => {
+          const itemMeta = NAMESPACE_META[nsKey];
+          const snap = nsLookup.get(nsKey);
+          const isCurrent = activeNs === nsKey;
+          const avail = isCurrent ? summary.availableStock : (snap?.availableStock ?? 0);
+          const bound = isCurrent ? summary.boundStock : (snap?.boundStock ?? 0);
+          const totalBatch = isCurrent ? summary.totalBatches : (snap?.totalBatches ?? 0);
+          return (
+            <button
+              key={nsKey}
+              type="button"
+              role="tab"
+              aria-selected={isCurrent}
+              className={cn('label-ns-card', isCurrent && 'active')}
+              onClick={() => switchNamespace(nsKey)}
+            >
+              <div className="label-ns-card-head">
+                <strong>{itemMeta.label}</strong>
+                <StatusBadge tone={isCurrent ? 'ok' : 'neutral'}>{nsKey}:</StatusBadge>
+              </div>
+              <span className="helper" style={{ margin: 0 }}>{itemMeta.subtitle}</span>
+              <div className="label-ns-card-stats">
+                <span>Stok: <b className="mono">{formatNumber(avail)}</b></span>
+                <span>Terpakai: <b className="mono">{formatNumber(bound)}</b></span>
+                <span>Batch: <b className="mono">{formatNumber(totalBatch)}</b></span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
 
       {error ? <div className="scan-alert error" role="alert">{error}</div> : null}
       {notice ? <div className="scan-alert ok" role="status">{notice}</div> : null}
@@ -675,13 +828,13 @@ export function LabelStockWorkspace({
       ) : null}
       {!sequence.consistent ? (
         <Notice tone="error">
-          Catatan penerbitan mengenal ID lebih tinggi daripada sequence basis data
+          Catatan penerbitan {activeNs} mengenal ID lebih tinggi daripada sequence basis data
           (batas tertinggi {formatNumber(sequence.highWaterSeq)}, nilai berikutnya {formatNumber(sequence.nextValue)}).
           Generate ditolak sampai rekonsiliasi selesai — lihat tab Generate ID.
         </Notice>
       ) : null}
 
-      <div className="seg-tabs" role="tablist" aria-label="Bagian stok label">
+      <div className="seg-tabs" role="tablist" aria-label={`Bagian stok ${nsMeta.label}`}>
         {TABS.filter((item) => canManage || item.key !== 'generate').map((item) => (
           <button
             key={item.key}
@@ -692,19 +845,34 @@ export function LabelStockWorkspace({
             title={item.hint}
             onClick={() => setTab(item.key)}
           >
-            {item.label}
+            {item.label} ({nsMeta.shortLabel})
           </button>
         ))}
       </div>
 
       <div className="kpis" style={{ marginBottom: 18 }}>
-        <KpiCard label="Stok tersedia" value={formatNumber(summary.availableStock)} meta="Label belum terikat unit" tone="ok" highlight />
-        <KpiCard label="Terikat unit" value={formatNumber(summary.boundStock)} meta="Dipakai Fase 3" tone="info" />
-        <KpiCard label="Batch terbit" value={formatNumber(summary.totalBatches)} meta={`${formatNumber(summary.totalLabels)} ID total`} />
+        <KpiCard
+          label={`Stok ${nsMeta.shortLabel} tersedia`}
+          value={formatNumber(summary.availableStock)}
+          meta={`ID ${activeNs} siap dipakai`}
+          tone="ok"
+          highlight
+        />
+        <KpiCard
+          label={nsMeta.boundKpiLabel}
+          value={formatNumber(summary.boundStock)}
+          meta={nsMeta.boundKpiMeta}
+          tone="info"
+        />
+        <KpiCard
+          label={`Batch ${nsMeta.shortLabel} terbit`}
+          value={formatNumber(summary.totalBatches)}
+          meta={`${formatNumber(summary.totalLabels)} ID ${activeNs} total`}
+        />
         <KpiCard
           label="Menunggu dicatat"
           value={formatNumber(summary.pendingConfirmationJobs)}
-          meta="Job diekspor, hasil belum dicatat"
+          meta={`Job cetak ${nsMeta.shortLabel} belum dikonfirmasi`}
           tone={summary.pendingConfirmationJobs > 0 ? 'rework' : 'neutral'}
         />
       </div>
@@ -713,17 +881,19 @@ export function LabelStockWorkspace({
         <section className="split-grid">
           <div className="stack">
             <Panel
-              title="Generate batch ID label"
-              actions={<StatusBadge tone="neutral">namespace {sequence.name}</StatusBadge>}
+              title={`Generate batch ID — ${nsMeta.label}`}
+              actions={<StatusBadge tone="ok">namespace {activeNs}</StatusBadge>}
             >
               <p className="helper" style={{ marginTop: 0 }}>
-                Nomor ID dialokasikan dari sequence database sehingga permintaan paralel tidak pernah
-                menghasilkan ID/payload yang sama. Batch dan seluruh labelnya disimpan dalam satu transaksi:
-                bila proses gagal di tengah, tidak ada batch sebagian (lompatan nomor diperbolehkan).
+                Sequence <b>{activeNs}</b> terpisah dari kategori lain (contoh ID: <code className="mono">{nsMeta.sampleId}</code>,
+                payload QR: <code className="mono">{nsMeta.samplePayload}</code>, batch: <code className="mono">{nsMeta.sampleBatch}</code>).
+                {activeNs !== 'NG'
+                  ? ` Setiap ID ${activeNs} yang dipindai di halaman Packing ${nsMeta.shortLabel} otomatis berubah dari AVAILABLE menjadi BOUND.`
+                  : ' Setiap ID NG yang dipindai di halaman Scan NG otomatis berubah dari AVAILABLE menjadi BOUND.'}
               </p>
               <form onSubmit={submitGenerate} className="form-grid">
                 <label>
-                  Jumlah label
+                  Jumlah label ({nsMeta.shortLabel})
                   <input
                     type="number"
                     min={1}
@@ -733,8 +903,7 @@ export function LabelStockWorkspace({
                     required
                   />
                   <span className="helper">
-                    Wajib lebih dari 0; batas per permintaan diukur dari Trace:Labels:MaxPerRequest dan tidak
-                    membatasi jumlah label sepanjang umur sistem.
+                    Wajib lebih dari 0; batas per permintaan mengikuti Trace:Labels:MaxPerRequest.
                   </span>
                 </label>
                 <label>
@@ -742,7 +911,7 @@ export function LabelStockWorkspace({
                   <input
                     value={note}
                     onChange={(event) => setNote(event.target.value)}
-                    placeholder="mis. stok awal lini NG, maksimal 200 karakter"
+                    placeholder={nsMeta.notePlaceholder}
                   />
                 </label>
                 <label style={{ gridColumn: '1 / -1' }}>
@@ -754,15 +923,18 @@ export function LabelStockWorkspace({
                     required
                   />
                   <span className="helper">
-                    Kunci yang sama + isi yang sama mengembalikan batch yang sama (aman saat respons hilang lalu
-                    dikirim ulang). Kunci yang sama + isi berbeda ditolak.
+                    Kunci yang sama + isi yang sama mengembalikan batch yang sama tanpa menerbitkan batch ganda.
                   </span>
                 </label>
                 <div className="form-actions" style={{ gridColumn: '1 / -1' }}>
                   <button type="submit" className="btn-primary" disabled={busy || !canManage}>
-                    <Icon name="check" size={14} /> Generate batch
+                    <Icon name="check" size={14} /> Generate batch {nsMeta.shortLabel}
                   </button>
-                  <button type="button" onClick={() => setIdempotencyKey(makeIdempotencyKey('GEN'))} disabled={busy}>
+                  <button
+                    type="button"
+                    onClick={() => setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`))}
+                    disabled={busy}
+                  >
                     Kunci baru
                   </button>
                 </div>
@@ -777,7 +949,13 @@ export function LabelStockWorkspace({
                     <StatusBadge tone={generated.reused ? 'rework' : 'ok'}>
                       {generated.reused ? 'BATCH LAMA DIPAKAI KEMBALI' : 'BATCH BARU'}
                     </StatusBadge>
-                    <button type="button" onClick={() => void openBatch(generated.batch.id)}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('batches');
+                        void openBatch(generated.batch.id);
+                      }}
+                    >
                       Buka rincian
                     </button>
                   </div>
@@ -786,6 +964,10 @@ export function LabelStockWorkspace({
                 <div className="table-wrap" style={{ maxHeight: 'none' }}>
                   <table className="erp-adjustable-grid">
                     <tbody>
+                      <tr>
+                        <th>Kategori</th>
+                        <td><StatusBadge tone="neutral">{generated.batch.namespace}</StatusBadge></td>
+                      </tr>
                       <tr>
                         <th>Rentang ID</th>
                         <td className="mono">
@@ -806,22 +988,19 @@ export function LabelStockWorkspace({
                         </td>
                       </tr>
                       <tr>
-                        <th>Sequence berikutnya</th>
+                        <th>Sequence {activeNs} berikutnya</th>
                         <td className="mono">{formatNumber(generated.sequence.nextValue)}</td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
-                <p className="helper">
-                  Payload final tersimpan permanen, jadi cetak ulang menghasilkan QR yang sama persis.
-                </p>
               </Panel>
             ) : null}
           </div>
 
           <div className="stack">
             <Panel
-              title="Proteksi sequence saat pemulihan backup"
+              title={`Proteksi sequence ${activeNs} saat pemulihan backup`}
               actions={
                 <StatusBadge tone={sequence.consistent ? 'ok' : 'ng'}>
                   {sequence.consistent ? 'KONSISTEN' : 'TERTINGGAL'}
@@ -832,15 +1011,19 @@ export function LabelStockWorkspace({
                 <table className="erp-adjustable-grid">
                   <tbody>
                     <tr>
+                      <th>Namespace aktif</th>
+                      <td className="mono">{sequence.name}</td>
+                    </tr>
+                    <tr>
                       <th>Nilai berikutnya (DB)</th>
                       <td className="mono">{formatNumber(sequence.nextValue)}</td>
                     </tr>
                     <tr>
-                      <th>ID tertinggi di tabel label</th>
+                      <th>ID tertinggi di stok {activeNs}</th>
                       <td className="mono">{formatNumber(sequence.maxLabelSeq)}</td>
                     </tr>
                     <tr>
-                      <th>Batas di catatan penerbitan</th>
+                      <th>Batas di catatan penerbitan {activeNs}</th>
                       <td className="mono">{formatNumber(sequence.ledgerMaxSeq)}</td>
                     </tr>
                     <tr>
@@ -860,14 +1043,9 @@ export function LabelStockWorkspace({
                   </tbody>
                 </table>
               </div>
-              <p className="helper">
-                Catatan penerbitan ditulis di luar file basis data sebelum transaksi commit. Bila backup yang
-                dipulihkan tertinggal dari label yang masih beredar, generate berhenti dan operator diminta
-                melaporkan ID tertinggi yang masih beredar.
-              </p>
-              <form onSubmit={submitReconcile} className="form-grid">
+              <form onSubmit={submitReconcile} className="form-grid" style={{ marginTop: 12 }}>
                 <label>
-                  ID tertinggi yang masih beredar (opsional)
+                  ID {activeNs} tertinggi yang masih beredar (opsional)
                   <input
                     type="number"
                     min={1}
@@ -882,12 +1060,12 @@ export function LabelStockWorkspace({
                   <input
                     value={reconcileNote}
                     onChange={(event) => setReconcileNote(event.target.value)}
-                    placeholder="mis. laporan stok 12-11-2026, backup 09-11-2026"
+                    placeholder="mis. sinkronisasi stok fisik lantai produksi"
                   />
                 </label>
                 <div className="form-actions" style={{ gridColumn: '1 / -1' }}>
                   <button type="submit" className="btn-primary" disabled={busy || !canManage}>
-                    <Icon name="shield" size={14} /> Rekonsiliasi sequence
+                    <Icon name="shield" size={14} /> Rekonsiliasi sequence {activeNs}
                   </button>
                 </div>
               </form>
@@ -903,16 +1081,16 @@ export function LabelStockWorkspace({
               onSubmit={(event) => {
                 event.preventDefault();
                 setBatchPage(1);
-                void loadBatches(1, batchFilters);
+                void loadBatches(activeNs, 1, batchFilters);
               }}
               style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}
             >
               <label style={{ flex: '1 1 260px' }}>
-                Cari batch / catatan
+                Cari batch / catatan ({nsMeta.shortLabel})
                 <input
                   value={batchFilters.search}
                   onChange={(event) => setBatchFilters((current) => ({ ...current, search: event.target.value }))}
-                  placeholder="ID batch atau isi catatan"
+                  placeholder={`${nsMeta.sampleBatch} atau isi catatan`}
                   autoComplete="off"
                 />
               </label>
@@ -942,7 +1120,7 @@ export function LabelStockWorkspace({
                   const empty = { search: '', from: '', to: '' };
                   setBatchFilters(empty);
                   setBatchPage(1);
-                  void loadBatches(1, empty);
+                  void loadBatches(activeNs, 1, empty);
                 }}
               >
                 Reset
@@ -954,67 +1132,95 @@ export function LabelStockWorkspace({
             columns={batchColumns}
             rows={batches?.items ?? []}
             rowKey={(row) => row.id}
-            storageKey="label-batches"
-            title="Daftar batch label"
+            storageKey={`label-batches-${activeNs}`}
+            title={`Daftar batch & stok — ${nsMeta.label}`}
             helper={
               detailBusy
                 ? 'Memuat rincian batch…'
-                : `${formatNumber(batches?.items.length ?? 0)} dari ${formatNumber(batches?.total ?? 0)} batch pada halaman ini.`
+                : `${formatNumber(batches?.items.length ?? 0)} dari ${formatNumber(batches?.total ?? 0)} batch ${nsMeta.shortLabel} pada halaman ini.`
             }
             pageSizeOptions={[25, 50, 100]}
             initialPageSize={25}
             toolbar={
               <div className="panel-actions">
-                <span className="helper">{batchBusy ? 'Memuat…' : `Halaman ${formatNumber(batchPage)} / ${formatNumber(batchTotalPages)}`}</span>
-                <button type="button" disabled={batchBusy || batchPage <= 1} onClick={() => {
-                  const next = Math.max(1, batchPage - 1);
-                  setBatchPage(next);
-                  void loadBatches(next, batchFilters);
-                }}>
+                <span className="helper">
+                  {batchBusy ? 'Memuat…' : `Halaman ${formatNumber(batchPage)} / ${formatNumber(batchTotalPages)}`}
+                </span>
+                <button
+                  type="button"
+                  disabled={batchBusy || batchPage <= 1}
+                  onClick={() => {
+                    const next = Math.max(1, batchPage - 1);
+                    setBatchPage(next);
+                    void loadBatches(activeNs, next, batchFilters);
+                  }}
+                >
                   Sebelumnya
                 </button>
-                <button type="button" disabled={batchBusy || batchPage >= batchTotalPages} onClick={() => {
-                  const next = Math.min(batchTotalPages, batchPage + 1);
-                  setBatchPage(next);
-                  void loadBatches(next, batchFilters);
-                }}>
+                <button
+                  type="button"
+                  disabled={batchBusy || batchPage >= batchTotalPages}
+                  onClick={() => {
+                    const next = Math.min(batchTotalPages, batchPage + 1);
+                    setBatchPage(next);
+                    void loadBatches(activeNs, next, batchFilters);
+                  }}
+                >
                   Berikutnya
                 </button>
               </div>
             }
           />
           {(batches?.items.length ?? 0) === 0 && !batchBusy ? (
-            <EmptyState>Belum ada batch label. Gunakan tab Generate ID untuk menerbitkan stok pertama.</EmptyState>
+            <EmptyState>
+              Belum ada batch untuk {nsMeta.label}. Gunakan tab Generate ID ({nsMeta.shortLabel}) untuk menerbitkan stok pertama.
+            </EmptyState>
           ) : null}
 
           {detail ? (
             <Panel
-              title={`Rincian batch ${detail.batch.id}`}
+              title={`Rincian batch ${detail.batch.id} (${detail.batch.namespace})`}
               actions={
                 <div className="panel-actions">
                   <StatusBadge tone="ok">{countChip('stok', detail.batch.availableCount)}</StatusBadge>
-                  <StatusBadge tone="info">{countChip('terikat', detail.batch.boundCount)}</StatusBadge>
+                  <StatusBadge tone="info">{countChip('terpakai', detail.batch.boundCount)}</StatusBadge>
                   <StatusBadge tone="neutral">{detail.printJobs.length} job cetak</StatusBadge>
-                  <a className="label-preview-action" href={`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}`}
-                    target="_blank" rel="noopener noreferrer">Pratinjau batch</a>
-                  {canManage && <a className="label-preview-action label-preview-action-primary"
+                  <a
+                    className="label-preview-action"
+                    href={`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Pratinjau batch
+                  </a>
+                  {canManage ? (
+                    <a
+                      className="label-preview-action label-preview-action-primary"
                       href={
                         `/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&print=1`
                         + (selected.length > 0 && selected.length !== detail.batch.quantity
                           ? `&selected=${selected.map(encodeURIComponent).join(',')}`
                           : '')
                       }
-                    target="_blank" rel="noopener noreferrer"
-                    onClick={(event) => {
-                      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                      const preview = window.open(event.currentTarget.href, 'ngLabelPrintPreview', 'popup,width=1020,height=760');
-                      if (preview) {
-                        event.preventDefault();
-                        preview.focus();
-                      }
-                    }}>
-                    <Icon name="print" size={14} /> {selected.length ? `Cetak USB (${selected.length} label)` : 'Cetak USB (seluruh batch)'}
-                  </a>}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(event) => {
+                        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                        const preview = window.open(
+                          event.currentTarget.href,
+                          'labelPrintPreview',
+                          'popup,width=1020,height=760',
+                        );
+                        if (preview) {
+                          event.preventDefault();
+                          preview.focus();
+                        }
+                      }}
+                    >
+                      <Icon name="print" size={14} />{' '}
+                      {selected.length ? `Cetak USB (${selected.length} label)` : 'Cetak USB (seluruh batch)'}
+                    </a>
+                  ) : null}
                   <button type="button" onClick={() => setDetail(null)}>Tutup</button>
                 </div>
               }
@@ -1027,8 +1233,8 @@ export function LabelStockWorkspace({
                 columns={labelColumns}
                 rows={detail.labels}
                 rowKey={(row) => row.id}
-                storageKey="label-detail"
-                title="ID & payload label"
+                storageKey={`label-detail-${activeNs}`}
+                title={`ID & payload ${nsMeta.label}`}
                 helper="Centang label untuk mencetak sebagian; kosongkan seluruh centang untuk mencetak satu batch penuh."
                 pageSizeOptions={[25, 50, 100, 250]}
                 initialPageSize={50}
@@ -1042,10 +1248,15 @@ export function LabelStockWorkspace({
                     >
                       <Icon name="print" size={14} /> Buat job cetak CSV
                     </button>
-                    {summary.usbPrintEnabled && <button type="button" disabled={busy || !canManage}
-                      onClick={() => void createJob(detail.batch.id, selected, 'DIRECT_PRINTER')}>
-                      <Icon name="print" size={14} /> Job USB tanpa dialog
-                    </button>}
+                    {summary.usbPrintEnabled ? (
+                      <button
+                        type="button"
+                        disabled={busy || !canManage}
+                        onClick={() => void createJob(detail.batch.id, selected, 'DIRECT_PRINTER')}
+                      >
+                        <Icon name="print" size={14} /> Job USB tanpa dialog
+                      </button>
+                    ) : null}
                     <button type="button" disabled={busy} onClick={() => setSelected(detail.labels.map((row) => row.id))}>
                       Pilih semua
                     </button>
@@ -1098,17 +1309,17 @@ export function LabelStockWorkspace({
               onSubmit={(event) => {
                 event.preventDefault();
                 setJobPage(1);
-                void loadJobs(1, jobFilters);
+                void loadJobs(activeNs, 1, jobFilters);
               }}
               style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}
             >
-              <label style={{ flex: '0 1 200px' }}>
-                Batch
+              <label style={{ flex: '0 1 210px' }}>
+                Batch ({nsMeta.shortLabel})
                 <input
                   className="mono"
                   value={jobFilters.batchId}
                   onChange={(event) => setJobFilters((current) => ({ ...current, batchId: event.target.value.toUpperCase() }))}
-                  placeholder="LB-000123"
+                  placeholder={nsMeta.sampleBatch}
                   autoComplete="off"
                 />
               </label>
@@ -1151,15 +1362,14 @@ export function LabelStockWorkspace({
                   const empty = { batchId: '', status: '', from: '', to: '' };
                   setJobFilters(empty);
                   setJobPage(1);
-                  void loadJobs(1, empty);
+                  void loadJobs(activeNs, 1, empty);
                 }}
               >
                 Reset
               </button>
             </form>
             <p className="helper" style={{ marginTop: 8 }}>
-              Ekspor CSV ke template NiceLabel tidak menandai label tercetak. Penghitung baru bertambah setelah
-              operator mencatat hasil cetak fisik pada form di bawah.
+              Ekspor CSV ke template NiceLabel tidak langsung menandai label tercetak; catat hasil cetak fisik di bawah.
             </p>
           </section>
 
@@ -1167,33 +1377,43 @@ export function LabelStockWorkspace({
             columns={jobColumns}
             rows={jobs?.items ?? []}
             rowKey={(row) => row.id}
-            storageKey="label-print-jobs"
-            title="Riwayat job cetak"
+            storageKey={`label-print-jobs-${activeNs}`}
+            title={`Riwayat job cetak — ${nsMeta.label}`}
             helper={`${formatNumber(jobs?.items.length ?? 0)} dari ${formatNumber(jobs?.total ?? 0)} job pada halaman ini.`}
             pageSizeOptions={[25, 50, 100]}
             initialPageSize={25}
             toolbar={
               <div className="panel-actions">
-                <span className="helper">{jobBusy ? 'Memuat…' : `Halaman ${formatNumber(jobPage)} / ${formatNumber(jobTotalPages)}`}</span>
-                <button type="button" disabled={jobBusy || jobPage <= 1} onClick={() => {
-                  const next = Math.max(1, jobPage - 1);
-                  setJobPage(next);
-                  void loadJobs(next, jobFilters);
-                }}>
+                <span className="helper">
+                  {jobBusy ? 'Memuat…' : `Halaman ${formatNumber(jobPage)} / ${formatNumber(jobTotalPages)}`}
+                </span>
+                <button
+                  type="button"
+                  disabled={jobBusy || jobPage <= 1}
+                  onClick={() => {
+                    const next = Math.max(1, jobPage - 1);
+                    setJobPage(next);
+                    void loadJobs(activeNs, next, jobFilters);
+                  }}
+                >
                   Sebelumnya
                 </button>
-                <button type="button" disabled={jobBusy || jobPage >= jobTotalPages} onClick={() => {
-                  const next = Math.min(jobTotalPages, jobPage + 1);
-                  setJobPage(next);
-                  void loadJobs(next, jobFilters);
-                }}>
+                <button
+                  type="button"
+                  disabled={jobBusy || jobPage >= jobTotalPages}
+                  onClick={() => {
+                    const next = Math.min(jobTotalPages, jobPage + 1);
+                    setJobPage(next);
+                    void loadJobs(activeNs, next, jobFilters);
+                  }}
+                >
                   Berikutnya
                 </button>
               </div>
             }
           />
           {(jobs?.items.length ?? 0) === 0 && !jobBusy ? (
-            <EmptyState>Belum ada job cetak untuk filter ini.</EmptyState>
+            <EmptyState>Belum ada job cetak untuk {nsMeta.label}.</EmptyState>
           ) : null}
 
           {activeJob ? (
@@ -1222,73 +1442,86 @@ export function LabelStockWorkspace({
                   <span className="helper">+{activeJob.labelIds.length - 12} label lainnya</span>
                 ) : null}
               </div>
-              {activeJob.channel === 'DIRECT_PRINTER' && <p>
-                ID job USB <code>{activeJob.id}</code>{' '}
-                <button type="button" onClick={() => void readUsbStatus(activeJob.id)}>Cek status USB</button>
-              </p>}
-              {canManage && <form onSubmit={submitConfirm} className="form-grid">
-                <label>
-                  Status hasil cetak
-                  <select
-                    value={confirmStatus}
-                    onChange={(event) => setConfirmStatus(event.target.value)}
-                    disabled={busy || !canManage}
-                  >
-                    {CONFIRM_STATUS_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="helper">
-                    CONFIRMED tanpa jumlah berarti seluruh {activeJob.quantity} label terhitung tercetak.
-                  </span>
-                </label>
-                <label>
-                  Jumlah benar tercetak
-                  <input
-                    type="number"
-                    min={0}
-                    max={activeJob.quantity}
-                    className="mono"
-                    value={confirmCount}
-                    onChange={(event) => setConfirmCount(event.target.value)}
-                    placeholder="kosongkan bila semua sah"
-                    disabled={busy || !canManage || confirmStatus !== 'CONFIRMED'}
-                  />
-                  <span className="helper">Isi hanya bila sebagian label hilang/rusak saat pemeriksaan fisik.</span>
-                </label>
-                <label style={{ gridColumn: '1 / -1' }}>
-                  Catatan pemeriksaan
-                  <input
-                    value={confirmNote}
-                    onChange={(event) => setConfirmNote(event.target.value)}
-                    placeholder="mis. 2 label tidak terbaca scanner, dicetak ulang"
-                    disabled={busy || !canManage}
-                  />
-                </label>
-                <div className="form-actions" style={{ gridColumn: '1 / -1' }}>
-                  <button type="submit" className="btn-primary" disabled={busy || !canManage || activeJob.status === 'CONFIRMED'}>
-                    <Icon name="check" size={14} /> Simpan catatan hasil cetak
-                  </button>
-                  <a
-                    href={`/api/v1/labels/print-jobs/${encodeURIComponent(activeJob.id)}/export`}
-                    className="hero-button ghost"
-                    style={{ padding: '6px 12px', borderColor: '#cbd5e1', color: '#161b41' }}
-                  >
-                    <Icon name="download" size={14} /> Unduh ulang CSV
-                  </a>
-                  <button
-                    type="button"
-                    disabled={busy || !canManage}
-                    onClick={() => void createJob(activeJob.batchId, activeJob.labelIds,
-                      summary.usbPrintEnabled ? activeJob.channel : 'NICELABEL_CSV')}
-                  >
-                    <Icon name="print" size={14} /> {activeJob.channel === 'DIRECT_PRINTER' && !summary.usbPrintEnabled
-                      ? 'Cetak ulang via CSV' : 'Cetak ulang (job baru, ID sama)'}
-                  </button>
-                </div>
-              </form>}
+              {activeJob.channel === 'DIRECT_PRINTER' ? (
+                <p>
+                  ID job USB <code>{activeJob.id}</code>{' '}
+                  <button type="button" onClick={() => void readUsbStatus(activeJob.id)}>Cek status USB</button>
+                </p>
+              ) : null}
+              {canManage ? (
+                <form onSubmit={submitConfirm} className="form-grid">
+                  <label>
+                    Status hasil cetak
+                    <select
+                      value={confirmStatus}
+                      onChange={(event) => setConfirmStatus(event.target.value)}
+                      disabled={busy || !canManage}
+                    >
+                      {CONFIRM_STATUS_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="helper">
+                      CONFIRMED tanpa jumlah berarti seluruh {activeJob.quantity} label terhitung tercetak.
+                    </span>
+                  </label>
+                  <label>
+                    Jumlah benar tercetak
+                    <input
+                      type="number"
+                      min={0}
+                      max={activeJob.quantity}
+                      className="mono"
+                      value={confirmCount}
+                      onChange={(event) => setConfirmCount(event.target.value)}
+                      placeholder="kosongkan bila semua sah"
+                      disabled={busy || !canManage || confirmStatus !== 'CONFIRMED'}
+                    />
+                    <span className="helper">Isi hanya bila sebagian label hilang/rusak saat pemeriksaan fisik.</span>
+                  </label>
+                  <label style={{ gridColumn: '1 / -1' }}>
+                    Catatan pemeriksaan
+                    <input
+                      value={confirmNote}
+                      onChange={(event) => setConfirmNote(event.target.value)}
+                      placeholder="mis. 2 label tidak terbaca scanner, dicetak ulang"
+                      disabled={busy || !canManage}
+                    />
+                  </label>
+                  <div className="form-actions" style={{ gridColumn: '1 / -1' }}>
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={busy || !canManage || activeJob.status === 'CONFIRMED'}
+                    >
+                      <Icon name="check" size={14} /> Simpan catatan hasil cetak
+                    </button>
+                    <a
+                      href={`/api/v1/labels/print-jobs/${encodeURIComponent(activeJob.id)}/export`}
+                      className="hero-button ghost"
+                      style={{ padding: '6px 12px', borderColor: '#cbd5e1', color: '#161b41' }}
+                    >
+                      <Icon name="download" size={14} /> Unduh ulang CSV
+                    </a>
+                    <button
+                      type="button"
+                      disabled={busy || !canManage}
+                      onClick={() => void createJob(
+                        activeJob.batchId,
+                        activeJob.labelIds,
+                        summary.usbPrintEnabled ? activeJob.channel : 'NICELABEL_CSV',
+                      )}
+                    >
+                      <Icon name="print" size={14} />{' '}
+                      {activeJob.channel === 'DIRECT_PRINTER' && !summary.usbPrintEnabled
+                        ? 'Cetak ulang via CSV'
+                        : 'Cetak ulang (job baru, ID sama)'}
+                    </button>
+                  </div>
+                </form>
+              ) : null}
               {activeJob.note ? <p className="helper">{activeJob.note}</p> : null}
             </Panel>
           ) : null}
@@ -1298,23 +1531,23 @@ export function LabelStockWorkspace({
       {tab === 'verify' ? (
         <section className="split-grid">
           <Panel
-            title="Verifikasi payload hasil scan"
-            actions={<span className="helper">{`kontrak scanner: ^NG:\\d{6,}$`}</span>}
+            title={`Verifikasi payload — ${nsMeta.label}`}
+            actions={<span className="helper">{`kontrak scanner: ${nsMeta.regexHint}`}</span>}
           >
             <p className="helper" style={{ marginTop: 0 }}>
-              Tempel isi QR yang dibaca scanner setelah label dicetak lewat template NiceLabel. Bukti cetak balik
-              sah bila payload sama persis dengan record dan dapat dibaca sebagai ID internal.
+              Pindai QR yang sudah dicetak untuk memastikan payload sama persis dengan record stok {nsMeta.label}.
             </p>
             <form onSubmit={submitVerify} className="form-grid">
               <ScanCodePreview value={scanValue} />
               <label style={{ gridColumn: '1 / -1' }}>
-                Payload atau ID label
-                <input {...scanInputProps}
+                Payload atau ID ({nsMeta.shortLabel})
+                <input
+                  {...scanInputProps}
                   className="mono"
                   ref={verifyInput}
                   value={scanValue}
                   onChange={(event) => setScanValue(event.target.value)}
-                  placeholder="NG:000123 atau NG-000123"
+                  placeholder={`${nsMeta.samplePayload} atau ${nsMeta.sampleId}`}
                   required
                 />
               </label>
@@ -1322,11 +1555,15 @@ export function LabelStockWorkspace({
                 <button type="submit" className="btn-primary" disabled={busy}>
                   <Icon name="scan" size={14} /> Cocokkan dengan basis data
                 </button>
-                <button type="button" disabled={busy} onClick={() => {
-                  setScanValue('');
-                  setResolved(null);
-                  setScanError('');
-                }}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setScanValue('');
+                    setResolved(null);
+                    setScanError('');
+                  }}
+                >
                   Bersihkan
                 </button>
               </div>
@@ -1345,7 +1582,11 @@ export function LabelStockWorkspace({
                 <table className="erp-adjustable-grid">
                   <tbody>
                     <tr>
-                      <th>ID internal</th>
+                      <th>Kategori</th>
+                      <td className="mono">{resolved.namespace}</td>
+                    </tr>
+                    <tr>
+                      <th>ID label</th>
                       <td className="mono">{resolved.id}</td>
                     </tr>
                     <tr>
@@ -1354,8 +1595,11 @@ export function LabelStockWorkspace({
                     </tr>
                     <tr>
                       <th>Sama dengan hasil scan</th>
-                      <td className="mono" style={{ color: resolved.payload === scanValue.trim() ? '#0b6b46' : '#a30f2d' }}>
-                        {resolved.payload === scanValue.trim() ? 'YA' : 'BEDA'}
+                      <td
+                        className="mono"
+                        style={{ color: resolved.payload === scanValue.trim().toUpperCase() ? '#0b6b46' : '#a30f2d' }}
+                      >
+                        {resolved.payload === scanValue.trim().toUpperCase() ? 'YA' : 'BEDA'}
                       </td>
                     </tr>
                     <tr>
@@ -1363,7 +1607,7 @@ export function LabelStockWorkspace({
                       <td className="mono">{resolved.batchId}</td>
                     </tr>
                     <tr>
-                      <th>Terikat unit</th>
+                      <th>{nsMeta.boundColumnLabel}</th>
                       <td className="mono">{resolved.boundSerial ?? 'belum terikat'}</td>
                     </tr>
                     <tr>

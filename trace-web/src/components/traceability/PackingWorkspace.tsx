@@ -27,6 +27,10 @@ interface WorkOrderSummary {
   ok: number;
   inner: number;
   outer: number;
+  innerStockAvailable?: number;
+  innerStockBound?: number;
+  outerStockAvailable?: number;
+  outerStockBound?: number;
 }
 
 interface PackingViewMeta {
@@ -52,7 +56,7 @@ const PACKING_META: Record<PackingKind, PackingViewMeta> = {
     panelTitle: 'Scan Inner Box',
     hint: 'Hanya unit berstatus OK akhir pada WO aktif yang dapat masuk inner box.',
     boxLabel: 'QR Inner Box',
-    boxPlaceholder: 'SCAN QR INNER BOX',
+    boxPlaceholder: 'SCAN INNER:000001',
     openButtonLabel: 'Buka inner box',
     memberLabel: 'Serial unit OK akhir',
     memberPlaceholder: 'SCAN SERIAL UNIT OK',
@@ -63,11 +67,11 @@ const PACKING_META: Record<PackingKind, PackingViewMeta> = {
   },
   outer: {
     eyebrow: 'Traceability • Kemasan Outer',
-    description: 'Buka QR outer box lalu pindai QR inner box tertutup hingga kapasitas karton terpenuhi.',
+    description: 'Buka QR outer box hasil Generate ID lalu pindai QR inner box tertutup hingga kapasitas terpenuhi.',
     panelTitle: 'Scan Outer Box',
-    hint: 'Hanya inner box yang sudah ditutup penuh pada WO aktif yang dapat masuk outer box.',
+    hint: 'Hanya QR stok Generate ID (OUTER:) dan inner box tertutup pada WO aktif yang diterima.',
     boxLabel: 'QR Outer Box',
-    boxPlaceholder: 'SCAN QR OUTER BOX',
+    boxPlaceholder: 'SCAN OUTER:000001',
     openButtonLabel: 'Buka outer box',
     memberLabel: 'QR inner box tertutup',
     memberPlaceholder: 'SCAN QR INNER TERTUTUP',
@@ -244,6 +248,22 @@ export function PackingWorkspace({
                 tone="ok"
                 highlight={kind === 'outer'}
               />
+              {kind === 'inner' && typeof summary.innerStockAvailable === 'number' ? (
+                <KpiCard
+                  label="Stok ID Inner"
+                  value={formatNumber(summary.innerStockAvailable)}
+                  meta={`${formatNumber(summary.innerStockBound ?? 0)} terpakai • sinkron Generate ID`}
+                  tone={summary.innerStockAvailable > 0 ? 'ok' : 'ng'}
+                />
+              ) : null}
+              {kind === 'outer' && typeof summary.outerStockAvailable === 'number' ? (
+                <KpiCard
+                  label="Stok ID Outer"
+                  value={formatNumber(summary.outerStockAvailable)}
+                  meta={`${formatNumber(summary.outerStockBound ?? 0)} terpakai • sinkron Generate ID`}
+                  tone={summary.outerStockAvailable > 0 ? 'ok' : 'ng'}
+                />
+              ) : null}
             </div>
           ) : null}
 

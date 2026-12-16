@@ -100,6 +100,7 @@ public sealed class LabelSequenceStateDto
 
 public sealed class GenerateBatchInput
 {
+    public string Namespace { get; set; } = "NG";
     public int Quantity { get; set; }
     public string Note { get; set; } = string.Empty;
     /// <summary>Wajib; retry dengan key + isi yang sama mengembalikan batch lama.</summary>
@@ -154,6 +155,7 @@ public sealed class ConfirmPrintJobInput
 
 public sealed class LabelBatchQuery
 {
+    public string? Namespace { get; set; }
     public string? Search { get; set; }
     /// <summary>yyyy-MM-dd (WIB) — batas bawah inklusif pada waktu generate.</summary>
     public string? From { get; set; }
@@ -165,6 +167,7 @@ public sealed class LabelBatchQuery
 
 public sealed class PrintJobQuery
 {
+    public string? Namespace { get; set; }
     public string? BatchId { get; set; }
     public string? Status { get; set; }
     public string? From { get; set; }
@@ -173,8 +176,21 @@ public sealed class PrintJobQuery
     public int PageSize { get; set; } = 25;
 }
 
+public sealed class LabelNamespaceStockDto
+{
+    public string Namespace { get; set; } = string.Empty;
+    public int TotalLabels { get; set; }
+    public int AvailableStock { get; set; }
+    public int BoundStock { get; set; }
+    public int TotalBatches { get; set; }
+    public int PendingConfirmationJobs { get; set; }
+    public long NextValue { get; set; }
+    public bool Consistent { get; set; }
+}
+
 public sealed class LabelStockSummaryDto
 {
+    public string Namespace { get; set; } = "NG";
     public bool UsbPrintEnabled { get; set; }
     public int TotalLabels { get; set; }
     public int AvailableStock { get; set; }
@@ -183,6 +199,7 @@ public sealed class LabelStockSummaryDto
     public int TotalPrintJobs { get; set; }
     public int PendingConfirmationJobs { get; set; }
     public LabelSequenceStateDto Sequence { get; set; } = new();
+    public List<LabelNamespaceStockDto> Namespaces { get; set; } = new();
 }
 
 public sealed class LabelCsvExport
@@ -194,13 +211,13 @@ public sealed class LabelCsvExport
 
 public interface ILabelStockService
 {
-    LabelStockSummaryDto GetSummary();
+    LabelStockSummaryDto GetSummary(string? ns = null);
 
-    LabelSequenceStateDto GetSequenceState();
+    LabelSequenceStateDto GetSequenceState(string? ns = null);
 
     /// <summary>
     /// Alokasi atomik: batch + label tersimpan dalam satu transaksi, ID dari
-    /// sequence DB, dan idempoten terhadap kunci idempotensi.
+    /// sequence DB per namespace, dan idempoten terhadap kunci idempotensi.
     /// </summary>
     GenerateBatchResultDto Generate(CallerPrincipal caller, GenerateBatchInput input);
 
@@ -208,13 +225,13 @@ public interface ILabelStockService
 
     LabelBatchDetailDto GetBatch(string batchId, int labelLimit);
 
-    PagedResult<NgLabelDto> ListLabels(string? batchId, string? status, int page, int pageSize);
+    PagedResult<NgLabelDto> ListLabels(string? batchId, string? status, int page, int pageSize, string? ns = null);
 
     /// <summary>
-    /// Bukti cetak balik: petakan payload hasil scan ("NG:000123") atau ID ("NG-000123")
-    /// ke record label. Payload dengan namespace lain ditolak sebagai bukan label internal.
+    /// Bukti cetak balik: petakan payload hasil scan ("NG:000123", "INNER:000123", "OUTER:000123")
+    /// atau ID ke record label.
     /// </summary>
-    NgLabelDto ResolveScan(string payloadOrId);
+    NgLabelDto ResolveScan(string payloadOrId, string? expectedNamespace = null);
 
     /// <summary>Buat job cetak (FIRST/REPRINT) untuk seluruh batch atau subset label.</summary>
     PrintJobResultDto CreatePrintJob(CallerPrincipal caller, CreatePrintJobInput input);
@@ -231,8 +248,10 @@ public interface ILabelStockService
 
     /// <summary>
     /// Naikkan batas sequence dari catatan penerbitan (prosedur restore).
-    /// observedMaxSeq dipakai bila operator melaporkan ID tertinggi yang masih beredar
-    /// sementara catatan penerbitan ikut hilang saat pemulihan.
     /// </summary>
-    LabelSequenceStateDto ReconcileSequence(CallerPrincipal caller, long? observedMaxSeq, string note);
+    LabelSequenceStateDto ReconcileSequence(
+        CallerPrincipal caller,
+        long? observedMaxSeq,
+        string note,
+        string? ns = null);
 }

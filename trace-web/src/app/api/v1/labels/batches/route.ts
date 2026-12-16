@@ -3,12 +3,13 @@ import { proxyJson } from '@/server/trace-proxy';
 
 export const dynamic = 'force-dynamic';
 
-/** Daftar batch label dengan filter tanggal + pagination. */
+/** Daftar batch label terpisah per namespace dengan filter tanggal + pagination. */
 export async function GET(request: Request): Promise<NextResponse> {
   const { searchParams } = new URL(request.url);
   return proxyJson('/api/v1/labels/batches', {
     requireOperator: true,
     query: {
+      namespace: searchParams.get('namespace') ?? '',
       search: searchParams.get('search') ?? '',
       from: searchParams.get('from') ?? '',
       to: searchParams.get('to') ?? '',
@@ -18,7 +19,7 @@ export async function GET(request: Request): Promise<NextResponse> {
   });
 }
 
-/** Generate batch stok label (idempoten; backend menolak tanpa hak print.manage). */
+/** Generate batch stok label per namespace (idempoten; backend menolak tanpa hak print.manage). */
 export async function POST(request: Request): Promise<NextResponse> {
   return proxyJson('/api/v1/labels/batches', {
     method: 'POST',
