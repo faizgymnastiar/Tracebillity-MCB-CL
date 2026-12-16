@@ -335,16 +335,36 @@ public sealed class MasterCatalogStore
             });
     }
 
+    public List<PoleRecord> Poles(bool includeInactive)
+    {
+        using var connection = _db.OpenConnection();
+        return Sql.ReadList(connection,
+            "SELECT id, family_id, code, name, pole_count, inner_capacity, outer_capacity, status FROM product_poles " +
+            (includeInactive ? "" : "WHERE status = 'ACTIVE' ") + "ORDER BY pole_count, code;",
+            (reader) => new PoleRecord
+            {
+                Id = Sql.Text(reader, "id"),
+                FamilyId = Sql.Text(reader, "family_id"),
+                Code = Sql.Text(reader, "code"),
+                Name = Sql.Text(reader, "name"),
+                PoleCount = Sql.Int(reader, "pole_count"),
+                InnerCapacity = Sql.Int(reader, "inner_capacity"),
+                OuterCapacity = Sql.Int(reader, "outer_capacity"),
+                Status = Sql.Text(reader, "status"),
+            });
+    }
+
     public List<SkuRecord> Skus(bool includeInactive)
     {
         using var connection = _db.OpenConnection();
         return Sql.ReadList(connection,
-            "SELECT id, family_id, code, name, status FROM product_skus " +
+            "SELECT id, family_id, COALESCE(pole_id, '') AS pole_id, code, name, status FROM product_skus " +
             (includeInactive ? "" : "WHERE status = 'ACTIVE' ") + "ORDER BY code;",
             (reader) => new SkuRecord
             {
                 Id = Sql.Text(reader, "id"),
                 FamilyId = Sql.Text(reader, "family_id"),
+                PoleId = Sql.Text(reader, "pole_id"),
                 Code = Sql.Text(reader, "code"),
                 Name = Sql.Text(reader, "name"),
                 Status = Sql.Text(reader, "status"),
@@ -419,6 +439,8 @@ public sealed class MasterCatalogStore
 
         return stages;
     }
+
+    public PoleRecord? FindPole(string id) => Poles(true).FirstOrDefault(item => item.Id == id);
 
     public SkuRecord? FindSku(string id) => Skus(true).FirstOrDefault(item => item.Id == id);
 
@@ -518,16 +540,20 @@ public sealed class ProductionStore
         Sql.Execute(connection,
             "INSERT INTO production_sessions (id, account_id, operator_name, shift_id, line_id, sku_id, " +
             "shift_code, shift_name, line_code, line_name, sku_code, sku_name, family_code, " +
+            "pole_id, pole_code, pole_name, inner_capacity, outer_capacity, " +
             "active_work_order_id, context_version, started_at_utc, ended_at_utc) " +
             "VALUES (@id, @accountId, @operator, @shiftId, @lineId, @skuId, @shiftCode, @shiftName, " +
-            "@lineCode, @lineName, @skuCode, @skuName, @familyCode, NULL, @version, @started, NULL);",
+            "@lineCode, @lineName, @skuCode, @skuName, @familyCode, " +
+            "@poleId, @poleCode, @poleName, @innerCap, @outerCap, NULL, @version, @started, NULL);",
             ("@id", session.Id), ("@accountId", session.AccountId), ("@operator", session.OperatorName),
             ("@shiftId", session.ShiftId), ("@lineId", session.LineId), ("@skuId", session.SkuId),
             ("@shiftCode", session.ShiftCode), ("@shiftName", session.ShiftName),
             ("@lineCode", session.LineCode), ("@lineName", session.LineName),
             ("@skuCode", session.SkuCode), ("@skuName", session.SkuName),
-            ("@familyCode", session.FamilyCode), ("@started", session.StartedAtUtc),
-            ("@version", session.ContextVersion));
+            ("@familyCode", session.FamilyCode), ("@poleId", session.PoleId),
+            ("@poleCode", session.PoleCode), ("@poleName", session.PoleName),
+            ("@innerCap", session.InnerCapacity), ("@outerCap", session.OuterCapacity),
+            ("@started", session.StartedAtUtc), ("@version", session.ContextVersion));
 
         foreach (var workOrder in session.WorkOrders)
         {
@@ -578,17 +604,21 @@ public sealed class ProductionStore
     private static void InsertWorkOrderCore(DbConnection connection, string sessionId, WorkOrderRecord workOrder)
     {
         Sql.Execute(connection,
-            "INSERT INTO work_orders (id, session_id, number, client, shipping_reference, target_qty, created_at_utc) " +
-            "VALUES (@id, @sessionId, @number, @client, @shipping, @target, @created);",
+            "INSERT INTO work_orders (id, session_id, number, client, shipping_reference, target_qty, " +
+            "serial_prefix, start_seq, seq_digits, created_at_utc) " +
+            "VALUES (@id, @sessionId, @number, @client, @shipping, @target, @prefix, @startSeq, @digits, @created);",
             ("@id", workOrder.Id), ("@sessionId", sessionId), ("@number", workOrder.Number),
             ("@client", workOrder.Client), ("@shipping", workOrder.ShippingReference),
-            ("@target", workOrder.TargetQty), ("@created", workOrder.CreatedAtUtc));
+            ("@target", workOrder.TargetQty), ("@prefix", workOrder.SerialPrefix),
+            ("@startSeq", workOrder.StartSeq), ("@digits", workOrder.SeqDigits),
+            ("@created", workOrder.CreatedAtUtc));
     }
 
     private static List<WorkOrderRecord> WorkOrdersFor(DbConnection connection, string sessionId)
     {
         return Sql.ReadList(connection,
-            "SELECT id, session_id, number, client, shipping_reference, target_qty, created_at_utc " +
+            "SELECT id, session_id, number, client, shipping_reference, target_qty, " +
+            "serial_prefix, start_seq, seq_digits, created_at_utc " +
             "FROM work_orders WHERE session_id = @sessionId ORDER BY created_at_utc, number;",
             (reader) => new WorkOrderRecord
             {
@@ -598,6 +628,9 @@ public sealed class ProductionStore
                 Client = Sql.Text(reader, "client"),
                 ShippingReference = Sql.Text(reader, "shipping_reference"),
                 TargetQty = Sql.Int(reader, "target_qty"),
+                SerialPrefix = Sql.Text(reader, "serial_prefix"),
+                StartSeq = reader.GetInt64(reader.GetOrdinal("start_seq")),
+                SeqDigits = Sql.Int(reader, "seq_digits"),
                 CreatedAtUtc = Sql.Text(reader, "created_at_utc"),
             },
             ("@sessionId", sessionId));
@@ -618,6 +651,11 @@ public sealed class ProductionStore
         SkuCode = Sql.Text(reader, "sku_code"),
         SkuName = Sql.Text(reader, "sku_name"),
         FamilyCode = Sql.Text(reader, "family_code"),
+        PoleId = Sql.NullableText(reader, "pole_id") ?? string.Empty,
+        PoleCode = Sql.Text(reader, "pole_code"),
+        PoleName = Sql.Text(reader, "pole_name"),
+        InnerCapacity = Sql.Int(reader, "inner_capacity"),
+        OuterCapacity = Sql.Int(reader, "outer_capacity"),
         ActiveWorkOrderId = Sql.NullableText(reader, "active_work_order_id"),
         ContextVersion = Sql.Int(reader, "context_version"),
         StartedAtUtc = Sql.Text(reader, "started_at_utc"),

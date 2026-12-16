@@ -22,6 +22,9 @@ export interface WorkOrderInfo {
   client: string;
   shippingReference: string;
   targetQty: number;
+  serialPrefix?: string;
+  startSeq?: number;
+  seqDigits?: number;
 }
 
 export interface ProductionContext {
@@ -34,8 +37,16 @@ export interface ProductionContext {
   skuCode: string;
   skuName: string;
   familyCode: string;
+  poleId?: string;
+  poleCode?: string;
+  poleName?: string;
+  innerCapacity?: number;
+  outerCapacity?: number;
   activeWorkOrderId: string | null;
   activeWorkOrderNumber: string | null;
+  activeWorkOrderSerialPrefix?: string | null;
+  activeWorkOrderStartSeq?: number | null;
+  activeWorkOrderSeqDigits?: number | null;
   workOrderClient: string | null;
   shippingReference: string | null;
   targetQty: number | null;
@@ -85,22 +96,35 @@ export interface AuthSessionInfo {
   revoked: boolean;
 }
 
+export interface PoleRecord {
+  id: string;
+  familyId: string;
+  code: string;
+  name: string;
+  poleCount: number;
+  innerCapacity: number;
+  outerCapacity: number;
+  status: string;
+}
+
 export interface MasterItem {
   id: string;
   code: string;
   name: string;
   status: string;
   familyId?: string | null;
+  poleId?: string | null;
   stageId?: string | null;
   groupCode?: string | null;
   seq?: number;
   defects?: MasterItem[];
 }
 
-export type MasterEntity = 'family' | 'sku' | 'shift' | 'line' | 'stage' | 'defect';
+export type MasterEntity = 'family' | 'pole' | 'sku' | 'shift' | 'line' | 'stage' | 'defect';
 
 export interface MasterCatalog {
   families: MasterItem[];
+  poles?: PoleRecord[];
   skus: MasterItem[];
   shifts: MasterItem[];
   lines: MasterItem[];
@@ -762,6 +786,10 @@ export interface NgWorkspaceSummary {
   quarantine: NgUnitInfo[];
   retest: NgUnitInfo[];
   qcHold: NgUnitInfo[];
+  nextAvailableNgLabel?: string | null;
+  nextExpectedOkSerial?: string | null;
+  activeWoOkCount?: number;
+  activeWoTargetQty?: number;
 }
 
 export interface RecordNgResult {

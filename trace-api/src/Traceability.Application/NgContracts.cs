@@ -126,6 +126,10 @@ public sealed class NgWorkspaceSummaryDto
     public List<NgUnitDto> Quarantine { get; set; } = new();
     public List<NgUnitDto> Retest { get; set; } = new();
     public List<NgUnitDto> QcHold { get; set; } = new();
+    public string? NextAvailableNgLabel { get; set; }
+    public string? NextExpectedOkSerial { get; set; }
+    public int ActiveWoOkCount { get; set; }
+    public int ActiveWoTargetQty { get; set; }
 }
 
 public sealed class RecordNgInput

@@ -102,10 +102,23 @@ public sealed class FamilyRecord
     public string Status { get; set; } = EntityStatus.Active;
 }
 
+public sealed class PoleRecord
+{
+    public string Id { get; set; } = string.Empty;
+    public string FamilyId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public int PoleCount { get; set; }
+    public int InnerCapacity { get; set; }
+    public int OuterCapacity { get; set; }
+    public string Status { get; set; } = EntityStatus.Active;
+}
+
 public sealed class SkuRecord
 {
     public string Id { get; set; } = string.Empty;
     public string FamilyId { get; set; } = string.Empty;
+    public string PoleId { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Status { get; set; } = EntityStatus.Active;
@@ -159,6 +172,9 @@ public sealed class WorkOrderRecord
     public string Client { get; set; } = string.Empty;
     public string ShippingReference { get; set; } = string.Empty;
     public int TargetQty { get; set; }
+    public string SerialPrefix { get; set; } = string.Empty;
+    public long StartSeq { get; set; } = 1;
+    public int SeqDigits { get; set; } = 4;
     public string CreatedAtUtc { get; set; } = string.Empty;
 }
 
@@ -181,6 +197,11 @@ public sealed class ProductionSessionRecord
     public string SkuCode { get; set; } = string.Empty;
     public string SkuName { get; set; } = string.Empty;
     public string FamilyCode { get; set; } = string.Empty;
+    public string PoleId { get; set; } = string.Empty;
+    public string PoleCode { get; set; } = string.Empty;
+    public string PoleName { get; set; } = string.Empty;
+    public int InnerCapacity { get; set; } = 12;
+    public int OuterCapacity { get; set; } = 10;
     public string? ActiveWorkOrderId { get; set; }
     public int ContextVersion { get; set; } = 1;
     public string StartedAtUtc { get; set; } = string.Empty;

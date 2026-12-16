@@ -9,7 +9,7 @@ public static class SqliteImport
     // Foreign keys require parents before children. Schema versions belong to the target.
     private static readonly string[] Tables =
     [
-        "accounts", "account_permissions", "auth_sessions", "product_families", "product_skus",
+        "accounts", "account_permissions", "auth_sessions", "product_families", "product_poles", "product_skus",
         "shifts", "lines", "stages", "defects", "production_sessions", "work_orders",
         "label_sequences", "label_batches", "ng_labels", "print_jobs", "print_job_labels",
         "units", "unit_ng_events", "unit_rework_events", "unit_ok_scans", "scan_request_keys",
@@ -17,7 +17,7 @@ public static class SqliteImport
     ];
 
     private static readonly HashSet<string> SeedTables =
-        ["product_families", "product_skus", "shifts", "lines", "stages", "defects", "label_sequences"];
+        ["product_families", "product_poles", "product_skus", "shifts", "lines", "stages", "defects", "label_sequences"];
 
     public static IReadOnlyDictionary<string, int> Run(TraceDb target, string sourcePath)
     {

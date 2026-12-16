@@ -12,6 +12,10 @@ interface MasterDraft {
   code: string;
   name: string;
   familyId: string;
+  poleId: string;
+  poleCount: string;
+  innerCapacity: string;
+  outerCapacity: string;
   stageId: string;
   groupCode: string;
   seq: string;
@@ -20,6 +24,7 @@ interface MasterDraft {
 
 const ENTITY_LABELS: Record<MasterEntity, string> = {
   family: 'Keluarga produk',
+  pole: 'Series / Pole',
   sku: 'SKU / model',
   shift: 'Shift',
   line: 'Line / mesin',
@@ -29,6 +34,7 @@ const ENTITY_LABELS: Record<MasterEntity, string> = {
 
 const ENTITY_HINTS: Record<MasterEntity, string> = {
   family: 'Induk SKU dan tahap — satu keluarga berarti satu set tahap/defect yang sah.',
+  pole: 'Master Series / Pole (mis. 1P = 12/inner, 3P = 4/inner) untuk menentukan kapasitas kemasan.',
   sku: 'Kode model yang dipakai memilih sesi produksi.',
   shift: 'Pilihan shift pada modal Mulai produksi.',
   line: 'Pilihan line/mesin pada modal Mulai produksi.',
@@ -41,6 +47,10 @@ const EMPTY_DRAFT: MasterDraft = {
   code: '',
   name: '',
   familyId: '',
+  poleId: '',
+  poleCount: '1',
+  innerCapacity: '12',
+  outerCapacity: '10',
   stageId: '',
   groupCode: '',
   seq: '',
@@ -103,6 +113,14 @@ export function MasterProductionPanel() {
     switch (entity) {
       case 'family':
         return catalog.families;
+      case 'pole':
+        return (catalog.poles ?? []).map((p) => ({
+          id: p.id,
+          code: p.code,
+          name: p.name,
+          status: p.status,
+          familyId: p.familyId,
+        }));
       case 'sku':
         return catalog.skus;
       case 'shift':
@@ -134,11 +152,16 @@ export function MasterProductionPanel() {
   const edit = (item: MasterItem): void => {
     setError('');
     setNotice('');
+    const poleMatch = entity === 'pole' ? (catalog?.poles ?? []).find((p) => p.id === item.id) : undefined;
     setDraft({
       id: item.id,
       code: item.code ?? '',
       name: item.name,
       familyId: item.familyId ?? '',
+      poleId: item.poleId ?? '',
+      poleCount: poleMatch ? String(poleMatch.poleCount) : '1',
+      innerCapacity: poleMatch ? String(poleMatch.innerCapacity) : '12',
+      outerCapacity: poleMatch ? String(poleMatch.outerCapacity) : '10',
       stageId: item.stageId ?? '',
       groupCode: item.groupCode ?? '',
       seq: item.seq === undefined ? '' : String(item.seq),
@@ -161,7 +184,17 @@ export function MasterProductionPanel() {
       payload.groupCode = draft.groupCode.trim().toUpperCase() || undefined;
     } else {
       payload.code = draft.code.trim().toUpperCase();
-      if (entity === 'sku' || entity === 'stage') payload.familyId = draft.familyId || undefined;
+      if (entity === 'sku' || entity === 'stage' || entity === 'pole') {
+        payload.familyId = draft.familyId || undefined;
+      }
+      if (entity === 'sku') {
+        payload.poleId = draft.poleId || undefined;
+      }
+      if (entity === 'pole') {
+        payload.poleCount = Number.parseInt(draft.poleCount, 10) || undefined;
+        payload.innerCapacity = Number.parseInt(draft.innerCapacity, 10) || undefined;
+        payload.outerCapacity = Number.parseInt(draft.outerCapacity, 10) || undefined;
+      }
       if (entity === 'stage') payload.seq = Number.parseInt(draft.seq, 10) || undefined;
     }
     try {
@@ -290,7 +323,7 @@ export function MasterProductionPanel() {
               required
             />
           </label>
-          {entity === 'sku' || entity === 'stage' ? (
+          {entity === 'sku' || entity === 'stage' || entity === 'pole' ? (
             <label>
               Keluarga produk
               <select
@@ -307,6 +340,62 @@ export function MasterProductionPanel() {
                 ))}
               </select>
               <span className="helper">Tahap/defect keluarga lain ditolak backend saat dipakai lintas sesi.</span>
+            </label>
+          ) : null}
+          {entity === 'pole' ? (
+            <>
+              <label>
+                Jumlah Pole
+                <input
+                  type="number"
+                  min={1}
+                  className="mono"
+                  value={draft.poleCount}
+                  onChange={(event) => setDraft((current) => ({ ...current, poleCount: event.target.value }))}
+                  required
+                />
+              </label>
+              <label>
+                Kapasitas Inner (unit/inner)
+                <input
+                  type="number"
+                  min={1}
+                  className="mono"
+                  value={draft.innerCapacity}
+                  onChange={(event) => setDraft((current) => ({ ...current, innerCapacity: event.target.value }))}
+                  required
+                />
+              </label>
+              <label>
+                Kapasitas Outer (inner/outer)
+                <input
+                  type="number"
+                  min={1}
+                  className="mono"
+                  value={draft.outerCapacity}
+                  onChange={(event) => setDraft((current) => ({ ...current, outerCapacity: event.target.value }))}
+                  required
+                />
+              </label>
+            </>
+          ) : null}
+          {entity === 'sku' ? (
+            <label>
+              Series / Pole
+              <select
+                value={draft.poleId}
+                onChange={(event) => setDraft((current) => ({ ...current, poleId: event.target.value }))}
+                required
+              >
+                <option value="">— pilih Series / Pole —</option>
+                {(catalog?.poles ?? [])
+                  .filter((p) => !draft.familyId || p.familyId === draft.familyId)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.name} ({p.innerCapacity}/inner, {p.outerCapacity}/outer)
+                    </option>
+                  ))}
+              </select>
             </label>
           ) : null}
           {entity === 'stage' ? (
@@ -373,6 +462,12 @@ export function MasterProductionPanel() {
                 item.familyId && entity !== 'defect'
                   ? families.find((entry) => entry.id === item.familyId)
                   : undefined;
+              const poleInfo =
+                entity === 'pole'
+                  ? (catalog?.poles ?? []).find((p) => p.id === item.id)
+                  : entity === 'sku' && item.poleId
+                    ? (catalog?.poles ?? []).find((p) => p.id === item.poleId)
+                    : undefined;
               return (
                 <div className="list-row" key={item.id}>
                   <div>
@@ -380,6 +475,7 @@ export function MasterProductionPanel() {
                     <p>
                       {item.name}
                       {family ? ` • keluarga ${family.code}` : ''}
+                      {poleInfo ? ` • ${poleInfo.code} (${poleInfo.innerCapacity}/inner, ${poleInfo.outerCapacity}/outer)` : ''}
                       {parentStage ? ` • tahap ${parentStage.code}` : ''}
                       {entity === 'stage' && (item.defects ?? []).length > 0
                         ? ` • ${(item.defects ?? []).length} defect`

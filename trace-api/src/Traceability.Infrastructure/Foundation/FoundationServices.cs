@@ -375,15 +375,49 @@ public sealed class MasterCatalogService : IMasterCatalogService
         SyncProjection();
     }
 
+    public void UpsertPole(MasterItemInput input)
+    {
+        var code = RequireCode(input.Code, "Kode Series/Pole wajib diisi.");
+        var name = RequireName(input.Name);
+        var family = _store.FindFamily(input.FamilyId ?? string.Empty)
+            ?? throw FoundationErrors.BadRequest("POLE_FAMILY", "Series/Pole wajib terkait keluarga produk yang sah.");
+        var poleCount = input.PoleCount ?? 0;
+        var innerCap = input.InnerCapacity ?? 0;
+        var outerCap = input.OuterCapacity ?? 0;
+        if (poleCount <= 0 || innerCap <= 0 || outerCap <= 0)
+        {
+            throw FoundationErrors.BadRequest("POLE_CAPACITY", "Jumlah pole, kapasitas inner, dan kapasitas outer wajib > 0.");
+        }
+
+        _store.Upsert("product_poles", input.Id ?? string.Empty, new Dictionary<string, object?>
+        {
+            ["family_id"] = family.Id,
+            ["code"] = code,
+            ["name"] = name,
+            ["pole_count"] = poleCount,
+            ["inner_capacity"] = innerCap,
+            ["outer_capacity"] = outerCap,
+            ["status"] = EntityStatus.Normalize(input.Status),
+        });
+        SyncProjection();
+    }
+
     public void UpsertSku(MasterItemInput input)
     {
         var code = RequireCode(input.Code, "Kode SKU wajib diisi.");
         var name = RequireName(input.Name);
         var family = _store.FindFamily(input.FamilyId ?? string.Empty)
             ?? throw FoundationErrors.BadRequest("SKU_FAMILY", "SKU wajib terkait keluarga produk yang sah.");
+        var pole = _store.FindPole(input.PoleId ?? string.Empty);
+        if (pole is null || !string.Equals(pole.FamilyId, family.Id, StringComparison.Ordinal))
+        {
+            throw FoundationErrors.BadRequest("SKU_POLE", "SKU wajib terkait Series/Pole pada keluarga produk yang sama.");
+        }
+
         _store.Upsert("product_skus", input.Id ?? string.Empty, new Dictionary<string, object?>
         {
             ["family_id"] = family.Id,
+            ["pole_id"] = pole.Id,
             ["code"] = code,
             ["name"] = name,
             ["status"] = EntityStatus.Normalize(input.Status),
@@ -464,6 +498,10 @@ public sealed class MasterCatalogService : IMasterCatalogService
                 RequireExists(_store.FindFamily(id), "Keluarga produk tidak ditemukan.");
                 _store.SetStatus("product_families", id, normalized);
                 break;
+            case "pole":
+                RequireExists(_store.FindPole(id), "Series/Pole tidak ditemukan.");
+                _store.SetStatus("product_poles", id, normalized);
+                break;
             case "sku":
                 RequireExists(_store.FindSku(id), "SKU tidak ditemukan.");
                 _store.SetStatus("product_skus", id, normalized);
@@ -496,6 +534,7 @@ public sealed class MasterCatalogService : IMasterCatalogService
         var catalog = new MasterCatalogDto
         {
             Families = _store.Families(!activeOnly),
+            Poles = _store.Poles(!activeOnly),
             Skus = _store.Skus(!activeOnly),
             Shifts = _store.Shifts(!activeOnly),
             Lines = _store.Lines(!activeOnly),
@@ -555,11 +594,13 @@ public sealed class ProductionSessionService : IProductionSessionService
 {
     private readonly ProductionStore _store;
     private readonly MasterCatalogStore _catalog;
+    private readonly IConfigService _config;
 
-    public ProductionSessionService(ProductionStore store, MasterCatalogStore catalog)
+    public ProductionSessionService(ProductionStore store, MasterCatalogStore catalog, IConfigService config)
     {
         _store = store;
         _catalog = catalog;
+        _config = config;
     }
 
     public ProductionContextDto? GetCurrent(string accountId)
@@ -592,6 +633,17 @@ public sealed class ProductionSessionService : IProductionSessionService
         var family = _catalog.FindFamily(sku.FamilyId)
             ?? throw FoundationErrors.BadRequest("SKU_FAMILY", $"SKU \"{sku.Code}\" tidak memiliki keluarga sah.");
 
+        var pole = _catalog.FindPole(sku.PoleId);
+        if (pole is null || !string.Equals(pole.Status, EntityStatus.Active, StringComparison.Ordinal))
+        {
+            throw FoundationErrors.BadRequest("POLE_INVALID", $"Series/Pole untuk SKU \"{sku.Code}\" tidak ditemukan atau nonaktif.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(input.PoleId) && !string.Equals(input.PoleId, pole.Id, StringComparison.Ordinal))
+        {
+            throw FoundationErrors.BadRequest("POLE_MISMATCH", $"SKU \"{sku.Code}\" bukan milik Series/Pole terpilih.");
+        }
+
         if (input.WorkOrders.Count == 0)
         {
             throw FoundationErrors.BadRequest("WO_REQUIRED", "Isi minimal satu WO untuk mulai produksi.");
@@ -613,13 +665,18 @@ public sealed class ProductionSessionService : IProductionSessionService
             SkuCode = sku.Code,
             SkuName = sku.Name,
             FamilyCode = family.Code,
+            PoleId = pole.Id,
+            PoleCode = pole.Code,
+            PoleName = pole.Name,
+            InnerCapacity = pole.InnerCapacity,
+            OuterCapacity = pole.OuterCapacity,
             StartedAtUtc = nowUtc,
         };
 
         var workOrderNumbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var draft in input.WorkOrders)
         {
-            session.WorkOrders.Add(NewWorkOrder(session.Id, draft, workOrderNumbers));
+            session.WorkOrders.Add(NewWorkOrder(session.Id, draft, workOrderNumbers, pole.Name, pole.InnerCapacity));
         }
 
         var activeNumber = (input.ActiveWorkOrderNumber ?? string.Empty).Trim();
@@ -647,8 +704,11 @@ public sealed class ProductionSessionService : IProductionSessionService
     public ProductionContextDto AddWorkOrder(string accountId, WorkOrderInput input)
     {
         var session = RequireActiveSession(accountId);
+        var poleName = string.IsNullOrWhiteSpace(session.PoleName) ? "MCB" : session.PoleName;
+        var innerCap = session.InnerCapacity > 0 ? session.InnerCapacity : 12;
         var workOrder = NewWorkOrder(session.Id, input,
-            new HashSet<string>(session.WorkOrders.Select(item => item.Number), StringComparer.OrdinalIgnoreCase));
+            new HashSet<string>(session.WorkOrders.Select(item => item.Number), StringComparer.OrdinalIgnoreCase),
+            poleName, innerCap);
         _store.InsertWorkOrder(session.Id, workOrder);
         session.WorkOrders.Add(workOrder);
         return ToContext(session);
@@ -667,7 +727,8 @@ public sealed class ProductionSessionService : IProductionSessionService
                 "Belum ada sesi produksi aktif. Gunakan Mulai produksi di beranda.");
     }
 
-    private WorkOrderRecord NewWorkOrder(string sessionId, WorkOrderInput input, HashSet<string> taken)
+    private WorkOrderRecord NewWorkOrder(string sessionId, WorkOrderInput input, HashSet<string> taken,
+        string poleName, int innerCapacity)
     {
         var number = (input.Number ?? string.Empty).Trim().ToUpperInvariant();
         if (number.Length == 0)
@@ -693,6 +754,52 @@ public sealed class ProductionSessionService : IProductionSessionService
             throw FoundationErrors.BadRequest("WO_TARGET", "Target WO harus bilangan pcs positif.");
         }
 
+        if (innerCapacity > 0 && input.TargetQty % innerCapacity != 0)
+        {
+            throw FoundationErrors.BadRequest("WO_TARGET_MULTIPLE",
+                $"Target WO ({input.TargetQty}) harus habis dibagi kapasitas 1 Inner Box {poleName} ({innerCapacity} unit/inner). " +
+                $"Contoh: {innerCapacity}, {innerCapacity * 2}, {innerCapacity * 3}.");
+        }
+
+        var serialPrefix = (input.SerialPrefix ?? string.Empty).Trim().ToUpperInvariant();
+        if (serialPrefix.Length == 0)
+        {
+            throw FoundationErrors.BadRequest("WO_SERIAL_PREFIX", "Prefix Serial Number WO wajib diisi.");
+        }
+
+        long startSeq;
+        int seqDigits;
+        if (!string.IsNullOrWhiteSpace(input.StartSeqText))
+        {
+            if (!SerialSequenceRules.TryParseStartSeq(input.StartSeqText, out startSeq, out seqDigits, out var seqErr))
+            {
+                throw FoundationErrors.BadRequest("WO_SERIAL_START", seqErr);
+            }
+        }
+        else if (input.StartSeq is >= 1 && input.SeqDigits is >= 1 and <= 12)
+        {
+            startSeq = input.StartSeq.Value;
+            seqDigits = input.SeqDigits.Value;
+        }
+        else
+        {
+            throw FoundationErrors.BadRequest("WO_SERIAL_START", "Running number awal WO wajib diisi (contoh: 0001).");
+        }
+
+        var snPattern = _config.GetConfig().SnPattern?.Trim() ?? string.Empty;
+        if (snPattern.Length > 0)
+        {
+            var firstSn = SerialSequenceRules.FormatSerial(serialPrefix, startSeq, seqDigits);
+            var lastSn = SerialSequenceRules.FormatSerial(serialPrefix, startSeq + input.TargetQty - 1, seqDigits);
+            var regex = $@"\A(?:{snPattern})\z";
+            if (!System.Text.RegularExpressions.Regex.IsMatch(firstSn, regex)
+                || !System.Text.RegularExpressions.Regex.IsMatch(lastSn, regex))
+            {
+                throw FoundationErrors.BadRequest("WO_SERIAL_PATTERN",
+                    $"Rentang serial WO ({firstSn} s/d {lastSn}) tidak sesuai pola SN aktif ({snPattern}).");
+            }
+        }
+
         taken.Add(number);
         return new WorkOrderRecord
         {
@@ -702,6 +809,9 @@ public sealed class ProductionSessionService : IProductionSessionService
             Client = client,
             ShippingReference = OrDash(input.ShippingReference),
             TargetQty = input.TargetQty,
+            SerialPrefix = serialPrefix,
+            StartSeq = startSeq,
+            SeqDigits = seqDigits,
             CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
         };
     }
@@ -730,8 +840,16 @@ public sealed class ProductionSessionService : IProductionSessionService
             SkuCode = session.SkuCode,
             SkuName = session.SkuName,
             FamilyCode = session.FamilyCode,
+            PoleId = session.PoleId,
+            PoleCode = session.PoleCode,
+            PoleName = session.PoleName,
+            InnerCapacity = session.InnerCapacity > 0 ? session.InnerCapacity : 12,
+            OuterCapacity = session.OuterCapacity > 0 ? session.OuterCapacity : 10,
             ActiveWorkOrderId = active?.Id,
             ActiveWorkOrderNumber = active?.Number,
+            ActiveWorkOrderSerialPrefix = active?.SerialPrefix,
+            ActiveWorkOrderStartSeq = active?.StartSeq,
+            ActiveWorkOrderSeqDigits = active?.SeqDigits,
             WorkOrderClient = active?.Client,
             ShippingReference = active?.ShippingReference,
             TargetQty = active?.TargetQty,
@@ -744,6 +862,9 @@ public sealed class ProductionSessionService : IProductionSessionService
                 Client = item.Client,
                 ShippingReference = item.ShippingReference,
                 TargetQty = item.TargetQty,
+                SerialPrefix = item.SerialPrefix,
+                StartSeq = item.StartSeq,
+                SeqDigits = item.SeqDigits,
             }).ToList(),
         };
     }

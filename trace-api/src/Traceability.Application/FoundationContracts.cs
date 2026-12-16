@@ -155,6 +155,7 @@ public interface IAccountService
 public sealed class MasterCatalogDto
 {
     public List<FamilyRecord> Families { get; set; } = new();
+    public List<PoleRecord> Poles { get; set; } = new();
     public List<SkuRecord> Skus { get; set; } = new();
     public List<ShiftRecord> Shifts { get; set; } = new();
     public List<LineRecord> Lines { get; set; } = new();
@@ -168,9 +169,13 @@ public sealed class MasterItemInput
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? FamilyId { get; set; }
+    public string? PoleId { get; set; }
     public string? StageId { get; set; }
     public string? GroupCode { get; set; }
     public int? Seq { get; set; }
+    public int? PoleCount { get; set; }
+    public int? InnerCapacity { get; set; }
+    public int? OuterCapacity { get; set; }
     public string? Status { get; set; }
 }
 
@@ -179,6 +184,7 @@ public interface IMasterCatalogService
     MasterCatalogDto GetCatalog(bool activeOnly);
     MasterCatalogDto GetCatalogForFamily(string familyId, bool activeOnly);
     void UpsertFamily(MasterItemInput input);
+    void UpsertPole(MasterItemInput input);
     void UpsertSku(MasterItemInput input);
     void UpsertShift(MasterItemInput input);
     void UpsertLine(MasterItemInput input);
@@ -205,6 +211,9 @@ public sealed class WorkOrderDto
     public string Client { get; set; } = string.Empty;
     public string ShippingReference { get; set; } = string.Empty;
     public int TargetQty { get; set; }
+    public string SerialPrefix { get; set; } = string.Empty;
+    public long StartSeq { get; set; } = 1;
+    public int SeqDigits { get; set; } = 4;
 }
 
 /// <summary>
@@ -222,8 +231,16 @@ public sealed class ProductionContextDto
     public string SkuCode { get; set; } = string.Empty;
     public string SkuName { get; set; } = string.Empty;
     public string FamilyCode { get; set; } = string.Empty;
+    public string PoleId { get; set; } = string.Empty;
+    public string PoleCode { get; set; } = string.Empty;
+    public string PoleName { get; set; } = string.Empty;
+    public int InnerCapacity { get; set; } = 12;
+    public int OuterCapacity { get; set; } = 10;
     public string? ActiveWorkOrderId { get; set; }
     public string? ActiveWorkOrderNumber { get; set; }
+    public string? ActiveWorkOrderSerialPrefix { get; set; }
+    public long? ActiveWorkOrderStartSeq { get; set; }
+    public int? ActiveWorkOrderSeqDigits { get; set; }
     public string? WorkOrderClient { get; set; }
     public string? ShippingReference { get; set; }
     public int? TargetQty { get; set; }
@@ -238,12 +255,17 @@ public sealed class WorkOrderInput
     public string Client { get; set; } = string.Empty;
     public string ShippingReference { get; set; } = string.Empty;
     public int TargetQty { get; set; }
+    public string SerialPrefix { get; set; } = string.Empty;
+    public string? StartSeqText { get; set; }
+    public long? StartSeq { get; set; }
+    public int? SeqDigits { get; set; }
 }
 
 public sealed class StartProductionInput
 {
     public string ShiftId { get; set; } = string.Empty;
     public string LineId { get; set; } = string.Empty;
+    public string? PoleId { get; set; }
     public string SkuId { get; set; } = string.Empty;
     public List<WorkOrderInput> WorkOrders { get; set; } = new();
     public string? ActiveWorkOrderNumber { get; set; }

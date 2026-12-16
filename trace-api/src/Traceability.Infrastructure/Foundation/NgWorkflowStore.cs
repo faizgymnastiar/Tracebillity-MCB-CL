@@ -264,6 +264,15 @@ public sealed class NgWorkflowStore
                     $"Label {cmd.LabelId} sudah terikat ke unit lain.");
             }
 
+            var nextNg = Sql.ReadOne(connection,
+                "SELECT id, payload FROM ng_labels WHERE namespace = 'NG' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
+                (reader) => new { Id = Sql.Text(reader, "id"), Payload = Sql.Text(reader, "payload") });
+            if (nextNg is not null && !string.Equals(nextNg.Id, cmd.LabelId, StringComparison.Ordinal))
+            {
+                throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                    $"Scan label NG harus urut. Label berikutnya yang wajib dipakai: {nextNg.Payload} (diterima: {cmd.LabelId}).");
+            }
+
             // UPDATE bersyarat lebih dulu: lock transaksi tulis membuat dua pemindaian
             // paralel tidak mungkin sama-sama berhasil mengikat label yang sama.
             var bound = Sql.ExecuteCount(connection,
@@ -496,6 +505,8 @@ public sealed class NgWorkflowStore
                     $"Serial {serial} sudah pernah tercatat OK akhir.");
             }
 
+            EnforceSequentialOkCore(connection, cmd, serial);
+
             var unitId = NewId();
             var okId = NewId();
             Sql.Execute(connection,
@@ -596,6 +607,8 @@ public sealed class NgWorkflowStore
                     "Unit masih menunggu rework selesai; OK akhir belum dapat dicatat.");
             }
 
+            EnforceSequentialOkCore(connection, cmd, cmd.Serial ?? string.Empty);
+
             if (unit.Serial is not null)
             {
                 throw FoundationErrors.Conflict("UNIT_FINISHED",
@@ -622,6 +635,8 @@ public sealed class NgWorkflowStore
                 throw FoundationErrors.Conflict("SERIAL_FINISHED",
                     $"Serial {serial} sudah pernah tercatat OK akhir.");
             }
+
+            EnforceSequentialOkCore(connection, cmd, serial);
 
             var changed = Sql.ExecuteCount(connection,
                 "UPDATE units SET serial = @serial, status = 'OK_FINAL', target_wo_id = @woId, " +
@@ -920,4 +935,72 @@ public sealed class NgWorkflowStore
         SessionId = Sql.Text(reader, "session_id"),
         OccurredAtUtc = Sql.Text(reader, "occurred_at_utc"),
     };
+
+    private static void EnforceSequentialOkCore(DbConnection connection, NgWriteCommand cmd, string serial)
+    {
+        var wo = Sql.ReadOne(connection,
+            "SELECT serial_prefix, start_seq, seq_digits, target_qty FROM work_orders WHERE id = @woId;",
+            (reader) => new
+            {
+                Prefix = Sql.Text(reader, "serial_prefix"),
+                StartSeq = reader.GetInt64(reader.GetOrdinal("start_seq")),
+                SeqDigits = Sql.Int(reader, "seq_digits"),
+                TargetQty = Sql.Int(reader, "target_qty"),
+            },
+            ("@woId", cmd.WorkOrderId));
+        if (wo is null || string.IsNullOrWhiteSpace(wo.Prefix))
+        {
+            return;
+        }
+
+        var okCount = checked((int)Sql.ScalarLong(connection,
+            "SELECT COUNT(*) FROM units WHERE target_wo_id = @woId AND status = 'OK_FINAL';",
+            ("@woId", cmd.WorkOrderId)));
+        if (okCount >= wo.TargetQty)
+        {
+            throw FoundationErrors.Conflict("WO_TARGET_REACHED",
+                $"Target WO {cmd.WorkOrderNumber} ({wo.TargetQty} pcs) sudah terpenuhi.");
+        }
+
+        var expectedSerial = SerialSequenceRules.FormatSerial(wo.Prefix, wo.StartSeq + okCount, wo.SeqDigits);
+        if (!string.Equals(serial, expectedSerial, StringComparison.Ordinal))
+        {
+            throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                $"Scan OK Akhir harus urut tanpa lompat. Serial berikutnya untuk WO {cmd.WorkOrderNumber}: {expectedSerial} (diterima: {serial}).");
+        }
+    }
+
+    public (string? NextNgLabel, string? NextOkSerial, int WoOkCount, int WoTargetQty) GetSequentialHints(string? activeWoId)
+    {
+        using var connection = _db.OpenConnection();
+        var nextNg = Sql.ScalarText(connection,
+            "SELECT payload FROM ng_labels WHERE namespace = 'NG' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
+
+        string? nextOk = null;
+        var okCount = 0;
+        var targetQty = 0;
+        if (!string.IsNullOrWhiteSpace(activeWoId))
+        {
+            var wo = Sql.ReadOne(connection,
+                "SELECT serial_prefix, start_seq, seq_digits, target_qty FROM work_orders WHERE id = @woId;",
+                (reader) => new
+                {
+                    Prefix = Sql.Text(reader, "serial_prefix"),
+                    StartSeq = reader.GetInt64(reader.GetOrdinal("start_seq")),
+                    SeqDigits = Sql.Int(reader, "seq_digits"),
+                    TargetQty = Sql.Int(reader, "target_qty"),
+                },
+                ("@woId", activeWoId));
+            targetQty = wo?.TargetQty ?? 0;
+            okCount = checked((int)Sql.ScalarLong(connection,
+                "SELECT COUNT(*) FROM units WHERE target_wo_id = @woId AND status = 'OK_FINAL';",
+                ("@woId", activeWoId)));
+            if (wo is not null && !string.IsNullOrWhiteSpace(wo.Prefix) && okCount < targetQty)
+            {
+                nextOk = SerialSequenceRules.FormatSerial(wo.Prefix, wo.StartSeq + okCount, wo.SeqDigits);
+            }
+        }
+
+        return (nextNg, nextOk, okCount, targetQty);
+    }
 }

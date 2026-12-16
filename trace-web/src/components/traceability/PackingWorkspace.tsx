@@ -19,6 +19,8 @@ interface BoxState {
   count: number;
   capacity: number;
   reused: boolean;
+  canClose?: boolean;
+  nextExpectedMember?: string | null;
 }
 
 interface WorkOrderSummary {
@@ -29,6 +31,14 @@ interface WorkOrderSummary {
   outer: number;
   innerCapacity?: number;
   outerCapacity?: number;
+  expectedInnerBoxes?: number;
+  expectedOuterBoxes?: number;
+  nextInnerQr?: string | null;
+  nextOuterQr?: string | null;
+  openInnerQr?: string | null;
+  openOuterQr?: string | null;
+  nextExpectedUnitSerial?: string | null;
+  nextExpectedInnerForOuter?: string | null;
   innerStockAvailable?: number;
   innerStockBound?: number;
   outerStockAvailable?: number;
@@ -239,6 +249,12 @@ export function PackingWorkspace({
               <small>Model / SKU</small>
               <b>{production.skuName}</b>
             </div>
+            {production.poleName ? (
+              <div className="context-item">
+                <small>Series / Pole</small>
+                <b>{production.poleName} ({production.innerCapacity ?? 12}/inner)</b>
+              </div>
+            ) : null}
             <div className="context-item">
               <small>Operator</small>
               <b>{production.operatorName}</b>
@@ -346,7 +362,7 @@ export function PackingWorkspace({
                       <button
                         type="button"
                         className="btn-primary"
-                        disabled={busy || state.count < state.capacity}
+                        disabled={busy || !(state.canClose ?? state.count >= state.capacity)}
                         onClick={() => void update('close')}
                       >
                         <Icon name="check" size={14} /> {meta.closeButtonLabel}

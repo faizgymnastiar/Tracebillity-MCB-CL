@@ -468,6 +468,12 @@ export function NgReworkWorkspace({
             <small>Model / SKU</small>
             <b>{production.skuCode}</b>
           </div>
+          {production.poleName ? (
+            <div className="context-item">
+              <small>Series / Pole</small>
+              <b>{production.poleName} ({production.innerCapacity ?? 12}/inner)</b>
+            </div>
+          ) : null}
           <div className="context-item">
             <small>Operator</small>
             <b>{production.operatorName}</b>
@@ -656,6 +662,12 @@ export function NgReworkWorkspace({
               {!production?.activeWorkOrderNumber ? (
                 <Notice tone="rework">
                   WO aktif belum dipilih pada sesi produksi. OK akhir ditolak sampai WO tujuan tersedia.
+                </Notice>
+              ) : null}
+              {summary.nextExpectedOkSerial ? (
+                <Notice tone="ok">
+                  Serial OK berikutnya: <b className="mono">{summary.nextExpectedOkSerial}</b>{' '}
+                  ({formatNumber(summary.activeWoOkCount ?? 0)}/{formatNumber(summary.activeWoTargetQty ?? 0)})
                 </Notice>
               ) : null}
 

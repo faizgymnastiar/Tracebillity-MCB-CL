@@ -46,6 +46,14 @@ public sealed class MasterCatalogController : BaseApiController
         return Ok(_catalog.GetCatalog(false));
     }
 
+    [HttpPost("pole")]
+    public IActionResult Pole([FromBody] MasterItemInput input)
+    {
+        RequireCaller(PermissionCatalog.AdminMaster);
+        _catalog.UpsertPole(input);
+        return Ok(_catalog.GetCatalog(false));
+    }
+
     [HttpPost("sku")]
     public IActionResult Sku([FromBody] MasterItemInput input)
     {

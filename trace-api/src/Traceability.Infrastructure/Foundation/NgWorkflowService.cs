@@ -51,6 +51,7 @@ public sealed class NgWorkflowService : INgWorkflowService
         Wib.TryWibDayRangeUtc(Wib.IsoDate(), out var dayStart, out var dayEnd);
         var counts = _store.Counts(dayStart.ToString("O", CultureInfo.InvariantCulture),
             dayEnd.ToString("O", CultureInfo.InvariantCulture));
+        var hints = _store.GetSequentialHints(caller.Production?.ActiveWorkOrderId);
 
         return new NgWorkspaceSummaryDto
         {
@@ -68,6 +69,10 @@ public sealed class NgWorkflowService : INgWorkflowService
             Quarantine = _store.UnitsByStatus(UnitStatus.Quarantine, 50).Select(ToUnitDto).ToList(),
             Retest = _store.UnitsByStatus(UnitStatus.Retest, 50).Select(ToUnitDto).ToList(),
             QcHold = _store.UnitsByStatus(UnitStatus.QcHold, 50).Select(ToUnitDto).ToList(),
+            NextAvailableNgLabel = hints.NextNgLabel,
+            NextExpectedOkSerial = hints.NextOkSerial,
+            ActiveWoOkCount = hints.WoOkCount,
+            ActiveWoTargetQty = hints.WoTargetQty,
         };
     }
 

@@ -9,8 +9,10 @@ public sealed record PackingBox(string Qr, string Kind, string Wo, string Sku,
 
 public sealed class PackingService(TraceDb db, INgWorkflowService workflow, IConfigService config)
 {
-    private int GetCapacity(string kind)
+    private int GetCapacity(ProductionContextDto context, string kind)
     {
+        var fromContext = kind == "INNER" ? context.InnerCapacity : context.OuterCapacity;
+        if (fromContext > 0) return fromContext;
         var current = config.GetConfig();
         var configured = kind == "INNER" ? current.InnerCap : current.OuterCap;
         return Math.Max(1, configured);
@@ -19,7 +21,9 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
     public object Mutate(CallerPrincipal caller, ProductionContextDto context, string kind,
         string action, string qr, string? member)
     {
-        var capacity = GetCapacity(kind);
+        var capacity = GetCapacity(context, kind);
+        var innerCap = GetCapacity(context, "INNER");
+        var outerCap = GetCapacity(context, "OUTER");
         qr = NormalizeBoxQr(qr, kind);
         if (kind == "INNER")
         {
@@ -39,12 +43,46 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
         var actor = caller.AccountId;
         var client = context.WorkOrderClient ?? "-";
         var shipping = context.ShippingReference ?? "-";
+        var targetQty = context.TargetQty ?? 0;
+        var (expectedInnerBoxes, expectedOuterBoxes) = SerialSequenceRules.ComputeExpectedCounts(targetQty, innerCap, outerCap);
 
         if (action == "open")
         {
             var existingBox = FindBoxOrNull(connection, qr);
             if (existingBox is null)
             {
+                var openOther = Sql.ScalarText(connection,
+                    "SELECT qr FROM packing_boxes WHERE kind = @kind AND wo = @wo AND closed_at IS NULL LIMIT 1;",
+                    ("@kind", kind), ("@wo", wo));
+                if (openOther is not null)
+                {
+                    throw FoundationErrors.Conflict("BOX_OPEN_EXISTS",
+                        $"Masih ada {kind} Box terbuka ({openOther}) pada WO {wo}. Tutup terlebih dahulu.");
+                }
+
+                var openedCount = checked((int)Sql.ScalarLong(connection,
+                    "SELECT COUNT(*) FROM packing_boxes WHERE kind = @kind AND wo = @wo;",
+                    ("@kind", kind), ("@wo", wo)));
+                if (kind == "INNER" && expectedInnerBoxes > 0 && openedCount >= expectedInnerBoxes)
+                {
+                    throw FoundationErrors.Conflict("WO_INNER_LIMIT",
+                        $"Jumlah Inner Box WO {wo} sudah mencapai batas ({expectedInnerBoxes} box).");
+                }
+                if (kind == "OUTER" && expectedOuterBoxes > 0 && openedCount >= expectedOuterBoxes)
+                {
+                    throw FoundationErrors.Conflict("WO_OUTER_LIMIT",
+                        $"Jumlah Outer Box WO {wo} sudah mencapai batas ({expectedOuterBoxes} box).");
+                }
+
+                var nextQr = Sql.ScalarText(connection,
+                    "SELECT payload FROM ng_labels WHERE namespace = @kind AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
+                    ("@kind", kind));
+                if (nextQr is not null && !string.Equals(nextQr, qr, StringComparison.Ordinal))
+                {
+                    throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                        $"QR {kind} Box harus urut. QR {kind} berikutnya yang wajib dibuka: {nextQr}.");
+                }
+
                 BindStockLabelForBox(connection, qr, kind, wo, now);
                 Sql.Execute(connection, """
                     INSERT INTO packing_boxes (qr,kind,wo,sku,client,shipping,opened_by,opened_at)
@@ -70,10 +108,28 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
             throw FoundationErrors.Conflict("PACK_CONTEXT", "Box tercatat untuk WO, SKU, atau pengiriman lain.");
 
         var members = Members(connection, box);
+        bool CanCloseBox(int memberCount)
+        {
+            if (memberCount >= capacity) return true;
+            if (kind == "OUTER" && memberCount > 0 && expectedInnerBoxes > 0)
+            {
+                var packedInners = checked((int)Sql.ScalarLong(connection,
+                    "SELECT COUNT(*) FROM packing_inners pi JOIN packing_boxes pb ON pb.qr = pi.outer_qr WHERE pb.wo = @wo;",
+                    ("@wo", wo)));
+                return packedInners >= expectedInnerBoxes;
+            }
+            return false;
+        }
+
         if (action == "close" && box.ClosedAt is null)
         {
-            if (members.Count < capacity)
-                throw FoundationErrors.Conflict("BOX_INCOMPLETE", $"Box harus berisi {capacity} anggota.");
+            if (!CanCloseBox(members.Count))
+            {
+                var msg = kind == "OUTER"
+                    ? $"Outer Box harus berisi {capacity} inner box (atau seluruh sisa inner WO telah masuk)."
+                    : $"Box harus berisi {capacity} anggota.";
+                throw FoundationErrors.Conflict("BOX_INCOMPLETE", msg);
+            }
             Sql.Execute(connection, "UPDATE packing_boxes SET closed_by=@actor, closed_at=@now WHERE qr=@qr;",
                 ("@actor", actor), ("@now", now), ("@qr", qr));
             Sql.Execute(connection, """
@@ -91,13 +147,93 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                 throw FoundationErrors.BadRequest("MEMBER_REQUIRED", "Pindai anggota box.");
             if (box.ClosedAt is not null || members.Count >= capacity)
                 throw FoundationErrors.Conflict("BOX_FULL", "Box sudah penuh atau ditutup.");
-            if (kind == "INNER") AddUnit(connection, box, member, actor, now);
-            else AddInner(connection, box, member, actor, now);
+
+            if (kind == "INNER")
+            {
+                var prefix = context.ActiveWorkOrderSerialPrefix ?? string.Empty;
+                var startSeq = context.ActiveWorkOrderStartSeq ?? 0;
+                var digits = context.ActiveWorkOrderSeqDigits ?? 4;
+                if (!string.IsNullOrWhiteSpace(prefix) && startSeq > 0)
+                {
+                    var innerBoxes = Sql.ReadList(connection,
+                        "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo ORDER BY opened_at ASC, qr ASC;",
+                        r => r.GetString(0), ("@wo", wo));
+                    var boxIndex = innerBoxes.IndexOf(box.Qr);
+                    if (boxIndex >= 0)
+                    {
+                        var expectedSerial = SerialSequenceRules.FormatSerial(
+                            prefix, startSeq + (long)boxIndex * capacity + members.Count, digits);
+                        if (!string.Equals(member, expectedSerial, StringComparison.Ordinal))
+                        {
+                            throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                                $"Packing Inner harus urut tanpa lompat. Serial berikutnya untuk {box.Qr} (slot {members.Count + 1}/{capacity}): {expectedSerial} (diterima: {member}).");
+                        }
+                    }
+                }
+                AddUnit(connection, box, member, actor, now);
+            }
+            else
+            {
+                var expectedInner = Sql.ReadOne(connection, """
+                    SELECT pb.qr, pb.closed_at
+                    FROM packing_boxes pb
+                    LEFT JOIN packing_inners pi ON pi.inner_qr = pb.qr
+                    WHERE pb.kind = 'INNER' AND pb.wo = @wo AND pi.inner_qr IS NULL
+                    ORDER BY pb.opened_at ASC, pb.qr ASC
+                    LIMIT 1;
+                    """, r => new { Qr = r.GetString(0), ClosedAt = Sql.NullableText(r, "closed_at") }, ("@wo", wo));
+                if (expectedInner is null)
+                {
+                    throw FoundationErrors.Conflict("NO_INNER_PENDING", "Belum ada Inner Box berikutnya pada WO ini.");
+                }
+                if (!string.Equals(member, expectedInner.Qr, StringComparison.Ordinal))
+                {
+                    throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                        $"Packing Outer harus urut. Inner Box berikutnya yang wajib dimasukkan: {expectedInner.Qr} (diterima: {member}).");
+                }
+                if (expectedInner.ClosedAt is null)
+                {
+                    throw FoundationErrors.Conflict("INNER_OPEN",
+                        $"Tutup {expectedInner.Qr} terlebih dahulu sebelum dimasukkan ke Outer Box.");
+                }
+                AddInner(connection, box, member, actor, now);
+            }
             members = Members(connection, box);
         }
 
+        var canClose = box.ClosedAt is null && CanCloseBox(members.Count);
+        string? nextExpectedMember = null;
+        if (box.ClosedAt is null && members.Count < capacity)
+        {
+            if (kind == "INNER" && !string.IsNullOrWhiteSpace(context.ActiveWorkOrderSerialPrefix) && (context.ActiveWorkOrderStartSeq ?? 0) > 0)
+            {
+                var innerBoxes = Sql.ReadList(connection,
+                    "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo ORDER BY opened_at ASC, qr ASC;",
+                    r => r.GetString(0), ("@wo", wo));
+                var boxIndex = innerBoxes.IndexOf(box.Qr);
+                if (boxIndex >= 0)
+                {
+                    nextExpectedMember = SerialSequenceRules.FormatSerial(
+                        context.ActiveWorkOrderSerialPrefix!,
+                        context.ActiveWorkOrderStartSeq!.Value + (long)boxIndex * capacity + members.Count,
+                        context.ActiveWorkOrderSeqDigits ?? 4);
+                }
+            }
+            else if (kind == "OUTER")
+            {
+                nextExpectedMember = Sql.ScalarText(connection, """
+                    SELECT pb.qr
+                    FROM packing_boxes pb
+                    LEFT JOIN packing_inners pi ON pi.inner_qr = pb.qr
+                    WHERE pb.kind = 'INNER' AND pb.wo = @wo AND pi.inner_qr IS NULL
+                    ORDER BY pb.opened_at ASC, pb.qr ASC
+                    LIMIT 1;
+                    """, ("@wo", wo));
+            }
+        }
+
         transaction.Commit();
-        return new { box, members, count = members.Count, capacity, reused };
+        return new { box, members, count = members.Count, capacity, reused, canClose, nextExpectedMember };
     }
 
     private static void BindStockLabelForBox(DbConnection connection, string qr, string kind, string wo, string now)
@@ -386,6 +522,49 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
         var outerStockBound = Sql.ScalarLong(connection,
             "SELECT COUNT(1) FROM ng_labels WHERE namespace = 'OUTER' AND status = 'BOUND';");
 
+        var innerCap = GetCapacity(context, "INNER");
+        var outerCap = GetCapacity(context, "OUTER");
+        var (expectedInnerBoxes, expectedOuterBoxes) = SerialSequenceRules.ComputeExpectedCounts(
+            context.TargetQty ?? 0, innerCap, outerCap);
+        var nextInnerQr = Sql.ScalarText(connection,
+            "SELECT payload FROM ng_labels WHERE namespace = 'INNER' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
+        var nextOuterQr = Sql.ScalarText(connection,
+            "SELECT payload FROM ng_labels WHERE namespace = 'OUTER' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
+        var woNum = context.ActiveWorkOrderNumber ?? string.Empty;
+        var openInnerQr = string.IsNullOrEmpty(woNum) ? null : Sql.ScalarText(connection,
+            "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo AND closed_at IS NULL LIMIT 1;", ("@wo", woNum));
+        var openOuterQr = string.IsNullOrEmpty(woNum) ? null : Sql.ScalarText(connection,
+            "SELECT qr FROM packing_boxes WHERE kind = 'OUTER' AND wo = @wo AND closed_at IS NULL LIMIT 1;", ("@wo", woNum));
+
+        string? nextExpectedUnitSerial = null;
+        if (!string.IsNullOrEmpty(openInnerQr)
+            && !string.IsNullOrWhiteSpace(context.ActiveWorkOrderSerialPrefix)
+            && (context.ActiveWorkOrderStartSeq ?? 0) > 0)
+        {
+            var innerBoxes = Sql.ReadList(connection,
+                "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo ORDER BY opened_at ASC, qr ASC;",
+                r => r.GetString(0), ("@wo", woNum));
+            var boxIndex = innerBoxes.IndexOf(openInnerQr);
+            var memberCount = checked((int)Sql.ScalarLong(connection,
+                "SELECT COUNT(*) FROM packing_units WHERE inner_qr = @qr;", ("@qr", openInnerQr)));
+            if (boxIndex >= 0 && memberCount < innerCap)
+            {
+                nextExpectedUnitSerial = SerialSequenceRules.FormatSerial(
+                    context.ActiveWorkOrderSerialPrefix!,
+                    context.ActiveWorkOrderStartSeq!.Value + (long)boxIndex * innerCap + memberCount,
+                    context.ActiveWorkOrderSeqDigits ?? 4);
+            }
+        }
+
+        var nextExpectedInnerForOuter = string.IsNullOrEmpty(woNum) ? null : Sql.ScalarText(connection, """
+            SELECT pb.qr
+            FROM packing_boxes pb
+            LEFT JOIN packing_inners pi ON pi.inner_qr = pb.qr
+            WHERE pb.kind = 'INNER' AND pb.wo = @wo AND pi.inner_qr IS NULL
+            ORDER BY pb.opened_at ASC, pb.qr ASC
+            LIMIT 1;
+            """, ("@wo", woNum));
+
         return Sql.ReadOne(connection, """
             SELECT COUNT(*) AS ok,COUNT(p.unit_id) AS inner_count,COUNT(i.inner_qr) AS outer_count
             FROM units u JOIN work_orders w ON w.id=u.target_wo_id
@@ -400,8 +579,16 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                 ok = r.GetInt64(0),
                 inner = r.GetInt64(1),
                 outer = r.GetInt64(2),
-                innerCapacity = GetCapacity("INNER"),
-                outerCapacity = GetCapacity("OUTER"),
+                innerCapacity = innerCap,
+                outerCapacity = outerCap,
+                expectedInnerBoxes,
+                expectedOuterBoxes,
+                nextInnerQr,
+                nextOuterQr,
+                openInnerQr,
+                openOuterQr,
+                nextExpectedUnitSerial,
+                nextExpectedInnerForOuter,
                 innerStockAvailable,
                 innerStockBound,
                 outerStockAvailable,
