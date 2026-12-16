@@ -9,6 +9,9 @@ public static class ArgoxPplb
 {
     private const double DotsPerMm = 300.0 / 25.4;
 
+    /// <summary>Batas terang (0-255) di bawahnya piksel template dicetak hitam. Lebih rendah = huruf putih di blok hitam lebih tebal.</summary>
+    public static int DarkThreshold = 100;
+
     public static byte[] Build(string[] ids, string[][] matrices, double mediaWidth,
         double labelWidth, double labelHeight, double horizontalGap, double verticalGap,
         double leftMargin, int columns)
@@ -151,7 +154,7 @@ public static class ArgoxPplb
                 {
                     var c = scaled.GetPixel(x, y);
                     bool reddish = c.R > 150 && c.R - Math.Max(c.G, c.B) > 60;
-                    dark[y, x] = !reddish && (c.R * 299 + c.G * 587 + c.B * 114) / 1000 < 150;
+                    dark[y, x] = !reddish && (c.R * 299 + c.G * 587 + c.B * 114) / 1000 < DarkThreshold;
                 }
         }
         return dark;
@@ -175,7 +178,7 @@ public static class ArgoxPplb
             }
     }
 
-    /// <summary>Kanvas hitam-putih → Bitmap, untuk jalur cetak lewat driver Windows.</summary>
+    /// <summary>Kanvas hitam-putih â†’ Bitmap, untuk jalur cetak lewat driver Windows.</summary>
     public static System.Drawing.Bitmap ToBitmap(bool[,] dark)
     {
         int height = dark.GetLength(0), width = dark.GetLength(1);

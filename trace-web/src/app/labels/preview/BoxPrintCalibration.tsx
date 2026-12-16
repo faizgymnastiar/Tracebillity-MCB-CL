@@ -13,7 +13,9 @@ interface Calibration {
   scale: number;
 }
 
-const DEFAULTS: Calibration = { offsetX: 0, offsetY: 0, gapAdjust: 0, scale: 100 };
+// Outer: 1 baris = 105 mm, sedikit di atas lebar cetak ARGOX X-3200 (104 mm), jadi desain dikecilkan sedikit.
+const defaultsFor = (namespace: string): Calibration =>
+  ({ offsetX: 0, offsetY: 0, gapAdjust: 0, scale: namespace === 'OUTER' ? 96 : 100 });
 
 function apply(calibration: Calibration): void {
   const root = document.documentElement.style;
@@ -26,16 +28,17 @@ function apply(calibration: Calibration): void {
 /** Kalibrasi posisi cetak stiker box di browser; disimpan per jenis label di browser ini. */
 export function BoxPrintCalibration({ namespace }: { namespace: string }) {
   const storageKey = `trace.boxPrintCalibration.${namespace}`;
-  const [value, setValue] = useState<Calibration>(DEFAULTS);
+  const defaults = defaultsFor(namespace);
+  const [value, setValue] = useState<Calibration>(defaults);
 
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(storageKey);
-      if (saved) setValue({ ...DEFAULTS, ...(JSON.parse(saved) as Partial<Calibration>) });
+      if (saved) setValue({ ...defaultsFor(namespace), ...(JSON.parse(saved) as Partial<Calibration>) });
     } catch {
       // Nilai tersimpan rusak: pakai bawaan.
     }
-  }, [storageKey]);
+  }, [namespace, storageKey]);
 
   useEffect(() => {
     apply(value);
@@ -67,7 +70,7 @@ export function BoxPrintCalibration({ namespace }: { namespace: string }) {
       {field('offsetY', 'Geser bawah (+) / atas (−)', 0.5, 'mm')}
       {field('gapAdjust', 'Tambah jarak antar kolom', 0.5, 'mm')}
       {field('scale', 'Skala desain', 1, '%')}
-      <button type="button" onClick={() => setValue(DEFAULTS)}>Reset</button>
+      <button type="button" onClick={() => setValue(defaults)}>Reset</button>
     </fieldset>
   );
 }
