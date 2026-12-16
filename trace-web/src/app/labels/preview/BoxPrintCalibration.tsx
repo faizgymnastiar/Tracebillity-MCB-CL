@@ -70,7 +70,12 @@ export function BoxPrintCalibration({ namespace, rowWidth, stickerHeight }: {
   useEffect(() => {
     setMounted(true);
     try {
-      const saved = window.localStorage.getItem(storageKey);
+      // Hanya Inner yang sengaja di-reset (v3). Jenis lain tetap memakai setelan lama yang
+      // sudah dikalibrasi operator (v2, lalu kunci tanpa versi).
+      const saved = window.localStorage.getItem(storageKey)
+        ?? (namespace === 'INNER' ? null
+          : window.localStorage.getItem(`trace.boxPrintCalibration.v2.${namespace}`)
+            ?? window.localStorage.getItem(`trace.boxPrintCalibration.${namespace}`));
       if (saved) setValue({ ...defaultsFor(namespace, rowWidth), ...(JSON.parse(saved) as Partial<Calibration>) });
     } catch {
       // Nilai tersimpan rusak: pakai bawaan.
