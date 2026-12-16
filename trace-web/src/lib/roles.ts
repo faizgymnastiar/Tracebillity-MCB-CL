@@ -1,5 +1,8 @@
 export const ROLE_PRESETS = [
-  { label: 'Super Admin', permissions: ['admin.accounts', 'admin.master', 'scan.unit', 'ng.record', 'scan.inner', 'scan.outer', 'print.manage', 'history.read'] },
+  {
+    label: 'Super Admin',
+    permissions: ['admin.accounts', 'admin.master', 'scan.unit', 'ng.record', 'scan.inner', 'scan.outer', 'print.manage', 'history.read'],
+  },
   { label: 'Admin Akun', permissions: ['admin.accounts'] },
   { label: 'Admin Master', permissions: ['admin.master'] },
   { label: 'Operator Scan OK', permissions: ['scan.unit'] },

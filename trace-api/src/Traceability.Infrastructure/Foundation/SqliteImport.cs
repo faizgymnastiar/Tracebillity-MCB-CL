@@ -40,7 +40,7 @@ public static class SqliteImport
         }
         // Keep the sequence floor even if the target has a reconciled ledger.
         var sequenceFloor = Sql.ScalarLong(postgres, "SELECT next_value FROM label_sequences WHERE name = 'NG';");
-        foreach (var table in Tables.Reverse().Where(SeedTables.Contains))
+        foreach (var table in Enumerable.Reverse(Tables).Where(SeedTables.Contains))
             Sql.Execute(postgres, $"DELETE FROM {table};");
 
         var counts = new Dictionary<string, int>();

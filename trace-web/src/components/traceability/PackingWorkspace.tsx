@@ -102,7 +102,10 @@ export function PackingWorkspace({ production, kinds }: { production: Production
             <button className="btn-primary" disabled={busy}>Buka box</button>
           </form>
           {state && <>
-            <p><strong>{state.box.qr}</strong> · {state.count}/{state.capacity} · Sisa {state.capacity - state.count} · {state.box.closedAt ? 'Ditutup' : 'Terbuka'}</p>
+            <p>
+              <strong>{state.box.qr}</strong> · {state.count}/{state.capacity}
+              {' '}· Sisa {state.capacity - state.count} · {state.box.closedAt ? 'Ditutup' : 'Terbuka'}
+            </p>
             {!state.box.closedAt && <form onSubmit={(event) => void update('add', event)} className="scan-form">
               <ScanCodePreview value={preview} />
               <label>{kind === 'inner' ? 'Serial unit OK akhir' : 'QR inner tertutup'}
@@ -112,7 +115,11 @@ export function PackingWorkspace({ production, kinds }: { production: Production
               </label>
               <button className="btn-primary" disabled={busy}>Catat scan</button>
             </form>}
-            {!state.box.closedAt && <button type="button" disabled={busy || state.count !== state.capacity} onClick={() => void update('close')}>Tutup {kind}</button>}
+            {!state.box.closedAt && (
+              <button type="button" disabled={busy || state.count !== state.capacity} onClick={() => void update('close')}>
+                Tutup {kind}
+              </button>
+            )}
             <ol>{state.members.map((item) => <li key={item}>{item}</li>)}</ol>
           </>}
           {summary && <p>Target {summary.targetQty} pcs · OK akhir {summary.ok} · Masuk inner {summary.inner} · Masuk outer {summary.outer}</p>}
@@ -218,7 +225,17 @@ export function PackingHistory({ initialSearch }: { initialSearch: string }) {
         searchInput.current?.select();
       }}>
         <ScanCodePreview value={search} />
-        <label>Serial, ID NG, box, atau WO<input {...scanInputProps} ref={searchInput} autoComplete="off" placeholder="Ketik atau pindai kode" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <label>
+          Serial, ID NG, box, atau WO
+          <input
+            {...scanInputProps}
+            ref={searchInput}
+            autoComplete="off"
+            placeholder="Ketik atau pindai kode"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </label>
         <label>Status<select value={status} onChange={(event) => setStatus(event.target.value)}>
           <option value="">Semua status</option>
           {Object.entries(historyStatuses).map(([value, item]) => <option key={value} value={value}>{item.label}</option>)}
@@ -234,19 +251,33 @@ export function PackingHistory({ initialSearch }: { initialSearch: string }) {
       </Panel>
       {notice && <p className="scan-alert error" role="alert">{notice}</p>}
       <Panel title="Hasil pencarian" actions={rows ? <span className="helper">{rows.length} unit di halaman ini</span> : null}>
-      {!rows?.length && <p className="unit-history-empty" role="status">{busy ? 'Memuat riwayat…' : rows ? 'Tidak ada unit yang cocok dengan filter.' : 'Pindai kode atau klik Cari untuk melihat riwayat.'}</p>}
+      {!rows?.length && (
+        <p className="unit-history-empty" role="status">
+          {busy ? 'Memuat riwayat…' : rows ? 'Tidak ada unit yang cocok dengan filter.' : 'Pindai kode atau klik Cari untuk melihat riwayat.'}
+        </p>
+      )}
       {rows && rows.length > 0 && <>
         <div className="unit-history-scroll" tabIndex={0} aria-label="Tabel riwayat unit">
         <table>
-          <thead><tr><th>Serial / ID NG</th><th>Status</th><th>SKU</th><th>WO asal</th><th>WO tujuan</th><th>Klien tujuan</th><th>Inner</th><th>Outer</th><th>Waktu (WIB)</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Serial / ID NG</th><th>Status</th><th>SKU</th><th>WO asal</th>
+              <th>WO tujuan</th><th>Klien tujuan</th><th>Inner</th><th>Outer</th><th>Waktu (WIB)</th>
+            </tr>
+          </thead>
           <tbody>{rows.map((row) => {
             const reference = row.serial ?? row.label ?? '';
             const rowStatus = historyStatuses[row.status];
             const selected = Boolean(reference && (detail?.history.unit.serial === reference || detail?.history.unit.labelId === reference));
             return <tr key={reference} data-selected={selected}>
-              <td><button className="unit-history-reference" aria-pressed={selected} disabled={busy || !reference} onClick={() => void openDetail(reference)}>{reference || '—'}</button>
-                {row.serial && row.label && <small>{row.label}</small>}</td>
-              <td><StatusBadge tone={rowStatus?.tone ?? 'neutral'}>{rowStatus?.label ?? row.status}</StatusBadge></td><td>{row.sku}</td><td>{row.originWorkOrder ?? '—'}</td>
+              <td>
+                <button className="unit-history-reference" aria-pressed={selected} disabled={busy || !reference} onClick={() => void openDetail(reference)}>
+                  {reference || '—'}
+                </button>
+                {row.serial && row.label && <small>{row.label}</small>}
+              </td>
+              <td><StatusBadge tone={rowStatus?.tone ?? 'neutral'}>{rowStatus?.label ?? row.status}</StatusBadge></td>
+              <td>{row.sku}</td><td>{row.originWorkOrder ?? '—'}</td>
               <td>{row.workOrder ?? '—'}</td><td>{row.client ?? '—'}</td><td>{row.inner ?? '—'}</td><td>{row.outer ?? '—'}</td>
               <td>{timeFormat.format(new Date(row.time))}</td>
             </tr>;

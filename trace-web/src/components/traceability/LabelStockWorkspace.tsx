@@ -993,7 +993,12 @@ export function LabelStockWorkspace({ initialSummary, canManage }: LabelStockWor
                   <a className="label-preview-action" href={`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}`}
                     target="_blank" rel="noopener noreferrer">Pratinjau batch</a>
                   {canManage && <a className="label-preview-action label-preview-action-primary"
-                      href={`/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&print=1${selected.length > 0 && selected.length !== detail.batch.quantity ? `&selected=${selected.map(encodeURIComponent).join(',')}` : ''}`}
+                      href={
+                        `/labels/preview?batch=${encodeURIComponent(detail.batch.id)}&print=1`
+                        + (selected.length > 0 && selected.length !== detail.batch.quantity
+                          ? `&selected=${selected.map(encodeURIComponent).join(',')}`
+                          : '')
+                      }
                     target="_blank" rel="noopener noreferrer"
                     onClick={(event) => {
                       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

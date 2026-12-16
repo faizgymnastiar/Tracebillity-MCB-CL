@@ -59,7 +59,10 @@ export default async function LabelPreviewPage({
         <h1>{batch ? `Pratinjau batch ${batch}` : `Pratinjau ${labels[0].id}`}</h1>
         <p>Media 95 mm · Label 20 × 10 mm · 4 kolom · Celah 3 mm horizontal dan vertikal</p>
         {printMode && <>
-          <p>{printLabels.length} label. Layout browser memakai 95 × 13 mm per baris (10 mm stiker + 3 mm celah). Pilih antrean ARGOX, skala 100%, dan matikan header serta footer.</p>
+          <p>
+            {printLabels.length} label. Layout browser memakai 95 × 13 mm per baris (10 mm stiker + 3 mm celah).
+            {' '}Pilih antrean ARGOX, skala 100%, dan matikan header serta footer.
+          </p>
           {printLabels.length > 0 && <PrintLabelButton expectedCount={printLabels.length} />}
         </>}
       </header>

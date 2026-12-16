@@ -171,7 +171,8 @@ export function ExportStudioWorkspace({
             <div className="eyebrow">{companyName}</div>
             <h2>{title}</h2>
             <p className="helper" style={{ margin: '6px 0 0' }}>
-              Periode {applied.date ? formatDateDisplay(applied.date) : 'semua tanggal'} • {STATUS_OPTIONS.find((option) => option.value === applied.status)?.label} • Total{' '}
+              Periode {applied.date ? formatDateDisplay(applied.date) : 'semua tanggal'}
+              {' '}• {STATUS_OPTIONS.find((option) => option.value === applied.status)?.label} • Total{' '}
               {formatNumber(data.total)} baris
             </p>
           </div>
