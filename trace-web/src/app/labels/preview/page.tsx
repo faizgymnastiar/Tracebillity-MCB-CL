@@ -107,7 +107,7 @@ export default async function LabelPreviewPage({
               {' '}Bila ukuran itu belum ada, buat dulu stoknya di Printing Preferences driver ARGOX.
             </p>
             {printLabels.length > 0 && missingPole.length === 0 && <PrintLabelButton expectedCount={printLabels.length} />}
-            <BoxPrintCalibration namespace={namespace} />
+            <BoxPrintCalibration namespace={namespace} rowWidth={pageWidth} stickerHeight={sticker.height} />
           </>}
         </header>
         <div className="box-label-list">
