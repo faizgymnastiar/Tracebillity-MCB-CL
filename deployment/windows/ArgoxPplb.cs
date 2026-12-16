@@ -149,13 +149,34 @@ public static class ArgoxPplb
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                 g.DrawImage(source, 0, 0, width, height);
             }
+            var lum = new int[height, width];
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                 {
                     var c = scaled.GetPixel(x, y);
                     bool reddish = c.R > 150 && c.R - Math.Max(c.G, c.B) > 60;
-                    dark[y, x] = !reddish && (c.R * 299 + c.G * 587 + c.B * 114) / 1000 < DarkThreshold;
+                    lum[y, x] = reddish ? 255 : (c.R * 299 + c.G * 587 + c.B * 114) / 1000;
+                    dark[y, x] = lum[y, x] < 150;
                 }
+
+            // Piksel abu-abu (tepi huruf) yang dikelilingi blok hitam = tepi huruf PUTIH di atas hitam:
+            // jadikan putih supaya teks header tabel tidak menipis. Tepi huruf hitam di atas putih tetap hitam.
+            var sum = new int[height + 1, width + 1];
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                    sum[y + 1, x + 1] = (dark[y, x] ? 1 : 0) + sum[y, x + 1] + sum[y + 1, x] - sum[y, x];
+            const int r = 4;
+            var result = (bool[,])dark.Clone();
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    if (!dark[y, x] || lum[y, x] < DarkThreshold) continue;
+                    int y0 = Math.Max(0, y - r), y1 = Math.Min(height, y + r + 1);
+                    int x0 = Math.Max(0, x - r), x1 = Math.Min(width, x + r + 1);
+                    int count = sum[y1, x1] - sum[y0, x1] - sum[y1, x0] + sum[y0, x0];
+                    if (count * 10 > (y1 - y0) * (x1 - x0) * 7) result[y, x] = false;
+                }
+            dark = result;
         }
         return dark;
     }

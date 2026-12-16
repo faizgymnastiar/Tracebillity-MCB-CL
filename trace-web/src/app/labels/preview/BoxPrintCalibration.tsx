@@ -15,7 +15,10 @@ interface Calibration {
 
 // Outer: 1 baris = 105 mm, sedikit di atas lebar cetak ARGOX X-3200 (104 mm), jadi desain dikecilkan sedikit.
 const defaultsFor = (namespace: string): Calibration =>
-  ({ offsetX: 0, offsetY: 0, gapAdjust: 0, scale: namespace === 'OUTER' ? 96 : 100 });
+  namespace === 'OUTER'
+    ? { offsetX: 0, offsetY: 0, gapAdjust: 0, scale: 96 }
+    // Inner: desain sedikit lebih ke bawah & diberi tepi agar tidak terlalu ke atas.
+    : { offsetX: 0, offsetY: 1, gapAdjust: 0, scale: namespace === 'INNER' ? 96 : 100 };
 
 function apply(calibration: Calibration): void {
   const root = document.documentElement.style;

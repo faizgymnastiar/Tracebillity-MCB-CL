@@ -85,7 +85,10 @@ export default async function LabelPreviewPage({
     return (
       <main className={printMode ? 'ng-label-preview box-label-print' : 'ng-label-preview'}>
         {printMode && <style>{`@media print { @page { size: ${pageWidth}mm ${sticker.height}mm; margin: 0; }`
-          + ` html, body { width: ${pageWidth}mm; } }`}</style>}
+          + ` html, body { width: ${pageWidth}mm; }`
+          // Baris 0,5 mm lebih pendek dari stiker: pembulatan mm→px tidak boleh melebihi 1 halaman
+          // (bila melebihi, Chrome menambah halaman kosong dan printer membuang 1 stiker).
+          + ` .box-label-row, .box-label { height: ${sticker.height - 0.5}mm !important; } }`}</style>}
         <header>
           {backLink}
           <h1>{batch ? `Pratinjau batch ${batch}` : `Pratinjau ${labels[0].id}`}</h1>
