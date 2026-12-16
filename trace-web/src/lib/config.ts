@@ -93,7 +93,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   adminPin: 'admin123',
   browserTitle: 'PT. LELCO Trindo Nusantara — Traceability System',
   companyName: 'PT. LELCO TRINDO NUSANTARA',
-  subtitle: 'MANUFACTURING & ELECTRICAL ENGINEERING • ISO 9001:2015',
+  subtitle: 'MANUFACTURING',
   heroTitle: 'WELCOME - TO - TRACEABILITY SYSTEM',
   btnLoginText: 'LOGIN & SCAN',
   btnDbText: 'DATABASE TRACE',

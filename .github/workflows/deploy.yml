@@ -15,7 +15,6 @@ env:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   trace-api:
@@ -51,57 +50,38 @@ jobs:
         env:
           TRACE_API_ORIGIN: http://127.0.0.1:5080
 
-  images:
-    name: publish container images
-    runs-on: ubuntu-latest
-    needs: [trace-api, trace-web]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build & push trace-api
-        uses: docker/build-push-action@v6
-        with:
-          context: trace-api
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository }}/trace-api:latest
-            ghcr.io/${{ github.repository }}/trace-api:${{ github.sha }}
-      - name: Build & push trace-web
-        uses: docker/build-push-action@v6
-        with:
-          context: trace-web
-          push: true
-          build-args: |
-            TRACE_API_ORIGIN=http://trace-api:8080
-          tags: |
-            ghcr.io/${{ github.repository }}/trace-web:latest
-            ghcr.io/${{ github.repository }}/trace-web:${{ github.sha }}
-
   deploy:
-    name: deploy ke server pabrik
-    runs-on: ubuntu-latest
-    needs: [images]
-    if: ${{ vars.DEPLOY_ENABLED == 'true' }}
-    environment: production
+    name: deploy ke server ltncore
+    runs-on: self-hosted
+    needs: [trace-api, trace-web]
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     steps:
-      - uses: actions/checkout@v4
-      - name: Siapkan kunci SSH
+      - name: Pull terbaru & rebuild Docker di /opt/traceability-mcb
         run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
-          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
-      - name: Kirim berkas deployment
-        run: |
-          ssh "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "mkdir -p '${{ vars.DEPLOY_PATH }}/deployment'"
-          scp deployment/compose.yaml deployment/nginx-industrial.conf \
-            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:${{ vars.DEPLOY_PATH }}/deployment/"
-      - name: Pull & up
-        run: |
-          ssh "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "cd '${{ vars.DEPLOY_PATH }}/deployment' && docker compose pull && docker compose up -d --remove-orphans"
+          set -euo pipefail
+          cd /opt/traceability-mcb
+          git fetch origin main
+          git reset --hard "${{ github.sha }}"
+
+          cd /opt/traceability-mcb/deployment
+          docker compose config --quiet
+          docker compose up -d --build --remove-orphans
+          docker image prune -f
+
+          # Tunggu healthcheck maksimal ~30 detik memakai TRACE_PUBLIC_PORT dari .env (default 8185)
+          RAW_PORT=$(grep -E '^TRACE_PUBLIC_PORT=' .env 2>/dev/null | tail -n1 | cut -d'=' -f2- | tr -d '\r"'"'" || true)
+          APP_PORT="${RAW_PORT##*:}"
+          APP_PORT="${APP_PORT:-8185}"
+
+          for i in $(seq 1 15); do
+            if curl -fsS "http://127.0.0.1:${APP_PORT}/healthz" >/dev/null; then
+              echo "Healthcheck OK pada port ${APP_PORT}"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Healthcheck gagal pada port ${APP_PORT}"
+          docker compose ps
+          docker compose logs --tail=60 trace-api trace-web nginx
+          exit 1

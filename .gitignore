@@ -29,6 +29,8 @@ screenshots/
 .env.local
 .env.*.local
 !.env.example
+deployment/compose.override.yaml
+deployment/compose.external-db.yaml
 
 # Basis data lokal trace-api (SQLite + WAL) — jangan ikut ter-commit
 data/
