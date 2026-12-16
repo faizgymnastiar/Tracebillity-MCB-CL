@@ -18,7 +18,7 @@ export const BOX_LABEL_TEMPLATES: Record<'INNER' | 'OUTER', BoxLabelTemplate> = 
   // Gulungan Inner: 1 stiker 75 x 75 mm per baris.
   INNER: { width: 75, height: 75, qrLeft: 6, qrTop: 61.5, qrSize: 12, rotate: false, columns: 1, columnGap: 0 },
   // Gulungan Outer: 2 stiker berdiri 50 x 130 mm per baris, celah 5 mm.
-  OUTER: { width: 130, height: 50, qrLeft: 67.8, qrTop: 37.5, qrSize: 10, rotate: true, columns: 2, columnGap: 5 },
+  OUTER: { width: 130, height: 50, qrLeft: 66, qrTop: 39.7, qrSize: 9, rotate: true, columns: 2, columnGap: 5 },
 };
 
 /** Ukuran fisik satu stiker di gulungan (mm). */

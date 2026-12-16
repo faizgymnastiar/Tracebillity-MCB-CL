@@ -90,7 +90,7 @@ try {
     $boxTemplates = @{
         INNER = @{ Width = 75.0; Height = 75.0; QrLeft = 6.0; QrTop = 61.5; QrSize = 12.0
                    Rotate = $false; Columns = 1; ColumnGap = 0.0; RowGap = 3.0 }
-        OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 67.8; QrTop = 37.5; QrSize = 10.0
+        OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 66.0; QrTop = 39.7; QrSize = 9.0
                    Rotate = $true; Columns = 2; ColumnGap = 5.0; RowGap = 5.0 }
     }
     $template = $boxTemplates[[string]$job.namespace]
