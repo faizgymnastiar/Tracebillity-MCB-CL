@@ -762,10 +762,6 @@ public sealed class ProductionSessionService : IProductionSessionService
         }
 
         var serialPrefix = (input.SerialPrefix ?? string.Empty).Trim().ToUpperInvariant();
-        if (serialPrefix.Length == 0)
-        {
-            throw FoundationErrors.BadRequest("WO_SERIAL_PREFIX", "Prefix Serial Number WO wajib diisi.");
-        }
 
         long startSeq;
         int seqDigits;
@@ -787,7 +783,7 @@ public sealed class ProductionSessionService : IProductionSessionService
         }
 
         var snPattern = _config.GetConfig().SnPattern?.Trim() ?? string.Empty;
-        if (snPattern.Length > 0)
+        if (serialPrefix.Length > 0 && snPattern.Length > 0)
         {
             var firstSn = SerialSequenceRules.FormatSerial(serialPrefix, startSeq, seqDigits);
             var lastSn = SerialSequenceRules.FormatSerial(serialPrefix, startSeq + input.TargetQty - 1, seqDigits);

@@ -53,6 +53,7 @@ public sealed class NgWriteCommand
     public string? WorkOrderId { get; set; }
     public string? WorkOrderNumber { get; set; }
     public string? WorkOrderClient { get; set; }
+    public string? SnPattern { get; set; }
 }
 
 /// <summary>Hitungan layar karantina: antrean status, OK hari ini, dan volume kejadian.</summary>
@@ -607,8 +608,6 @@ public sealed class NgWorkflowStore
                     "Unit masih menunggu rework selesai; OK akhir belum dapat dicatat.");
             }
 
-            EnforceSequentialOkCore(connection, cmd, cmd.Serial ?? string.Empty);
-
             if (unit.Serial is not null)
             {
                 throw FoundationErrors.Conflict("UNIT_FINISHED",
@@ -938,6 +937,11 @@ public sealed class NgWorkflowStore
 
     private static void EnforceSequentialOkCore(DbConnection connection, NgWriteCommand cmd, string serial)
     {
+        if (string.IsNullOrWhiteSpace(cmd.WorkOrderId))
+        {
+            return;
+        }
+
         var wo = Sql.ReadOne(connection,
             "SELECT serial_prefix, start_seq, seq_digits, target_qty FROM work_orders WHERE id = @woId;",
             (reader) => new
@@ -948,7 +952,7 @@ public sealed class NgWorkflowStore
                 TargetQty = Sql.Int(reader, "target_qty"),
             },
             ("@woId", cmd.WorkOrderId));
-        if (wo is null || string.IsNullOrWhiteSpace(wo.Prefix))
+        if (wo is null)
         {
             return;
         }
@@ -956,13 +960,45 @@ public sealed class NgWorkflowStore
         var okCount = checked((int)Sql.ScalarLong(connection,
             "SELECT COUNT(*) FROM units WHERE target_wo_id = @woId AND status = 'OK_FINAL';",
             ("@woId", cmd.WorkOrderId)));
-        if (okCount >= wo.TargetQty)
+        if (wo.TargetQty > 0 && okCount >= wo.TargetQty)
         {
             throw FoundationErrors.Conflict("WO_TARGET_REACHED",
                 $"Target WO {cmd.WorkOrderNumber} ({wo.TargetQty} pcs) sudah terpenuhi.");
         }
 
-        var expectedSerial = SerialSequenceRules.FormatSerial(wo.Prefix, wo.StartSeq + okCount, wo.SeqDigits);
+        if (wo.StartSeq <= 0)
+        {
+            return;
+        }
+
+        var expectedSeq = wo.StartSeq + okCount;
+        if (string.IsNullOrWhiteSpace(wo.Prefix))
+        {
+            if (!SerialSequenceRules.TryExtractPrefixForSeq(serial, expectedSeq, wo.SeqDigits,
+                    out var derivedPrefix, out var expectedSuffix))
+            {
+                throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                    $"Scan OK Akhir pertama pada WO {cmd.WorkOrderNumber} wajib berakhiran running number {expectedSuffix} (diterima: {serial}).");
+            }
+
+            var snPattern = cmd.SnPattern?.Trim() ?? string.Empty;
+            if (snPattern.Length > 0 && wo.TargetQty > 1)
+            {
+                var lastSn = SerialSequenceRules.FormatSerial(derivedPrefix, wo.StartSeq + wo.TargetQty - 1, wo.SeqDigits);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(lastSn, $@"\A(?:{snPattern})\z"))
+                {
+                    throw FoundationErrors.BadRequest("WO_SERIAL_PATTERN",
+                        $"Serial terakhir WO ({lastSn}) dengan prefix {derivedPrefix} tidak sesuai pola SN aktif ({snPattern}).");
+                }
+            }
+
+            Sql.Execute(connection,
+                "UPDATE work_orders SET serial_prefix = @prefix WHERE id = @woId AND serial_prefix = '';",
+                ("@prefix", derivedPrefix), ("@woId", cmd.WorkOrderId));
+            return;
+        }
+
+        var expectedSerial = SerialSequenceRules.FormatSerial(wo.Prefix, expectedSeq, wo.SeqDigits);
         if (!string.Equals(serial, expectedSerial, StringComparison.Ordinal))
         {
             throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
@@ -995,9 +1031,11 @@ public sealed class NgWorkflowStore
             okCount = checked((int)Sql.ScalarLong(connection,
                 "SELECT COUNT(*) FROM units WHERE target_wo_id = @woId AND status = 'OK_FINAL';",
                 ("@woId", activeWoId)));
-            if (wo is not null && !string.IsNullOrWhiteSpace(wo.Prefix) && okCount < targetQty)
+            if (wo is not null && wo.StartSeq > 0 && okCount < targetQty)
             {
-                nextOk = SerialSequenceRules.FormatSerial(wo.Prefix, wo.StartSeq + okCount, wo.SeqDigits);
+                nextOk = !string.IsNullOrWhiteSpace(wo.Prefix)
+                    ? SerialSequenceRules.FormatSerial(wo.Prefix, wo.StartSeq + okCount, wo.SeqDigits)
+                    : $"*{SerialSequenceRules.FormatSeq(wo.StartSeq + okCount, wo.SeqDigits)}";
             }
         }
 

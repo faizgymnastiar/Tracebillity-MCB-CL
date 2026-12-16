@@ -427,6 +427,7 @@ public sealed class NgWorkflowService : INgWorkflowService
             Note = note,
             LabelId = labelId,
             Serial = serial,
+            SnPattern = _config.GetConfig().SnPattern?.Trim() ?? string.Empty,
             WorkOrderId = context.ActiveWorkOrderId,
             WorkOrderNumber = context.ActiveWorkOrderNumber,
             WorkOrderClient = context.WorkOrderClient,

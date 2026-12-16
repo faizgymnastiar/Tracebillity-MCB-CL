@@ -143,6 +143,21 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
             box = box with { ClosedAt = now };
         }
 
+        var woSeq = !string.IsNullOrWhiteSpace(context.ActiveWorkOrderId)
+            ? Sql.ReadOne(connection,
+                "SELECT serial_prefix, start_seq, seq_digits FROM work_orders WHERE id = @woId;",
+                r => new
+                {
+                    Prefix = Sql.Text(r, "serial_prefix"),
+                    StartSeq = r.GetInt64(r.GetOrdinal("start_seq")),
+                    Digits = Sql.Int(r, "seq_digits"),
+                },
+                ("@woId", context.ActiveWorkOrderId))
+            : null;
+        var woPrefix = woSeq?.Prefix ?? context.ActiveWorkOrderSerialPrefix ?? string.Empty;
+        var woStartSeq = woSeq?.StartSeq ?? context.ActiveWorkOrderStartSeq ?? 0;
+        var woDigits = woSeq?.Digits ?? context.ActiveWorkOrderSeqDigits ?? 4;
+
         var reused = action == "add" && member is not null && members.Contains(member);
         if (action == "add" && !reused)
         {
@@ -153,11 +168,14 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
 
             if (kind == "INNER")
             {
-                var prefix = context.ActiveWorkOrderSerialPrefix ?? string.Empty;
-                var startSeq = context.ActiveWorkOrderStartSeq ?? 0;
-                var digits = context.ActiveWorkOrderSeqDigits ?? 4;
-                if (!string.IsNullOrWhiteSpace(prefix) && startSeq > 0)
+                if (woStartSeq > 0)
                 {
+                    if (string.IsNullOrWhiteSpace(woPrefix))
+                    {
+                        throw FoundationErrors.Conflict("UNIT_NOT_READY",
+                            "Belum ada unit OK Akhir pada WO ini. Scan OK Akhir pertama terlebih dahulu.");
+                    }
+
                     var innerBoxes = Sql.ReadList(connection,
                         "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo ORDER BY opened_at ASC, qr ASC;",
                         r => r.GetString(0), ("@wo", wo));
@@ -165,7 +183,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                     if (boxIndex >= 0)
                     {
                         var expectedSerial = SerialSequenceRules.FormatSerial(
-                            prefix, startSeq + (long)boxIndex * capacity + members.Count, digits);
+                            woPrefix, woStartSeq + (long)boxIndex * capacity + members.Count, woDigits);
                         if (!string.Equals(member, expectedSerial, StringComparison.Ordinal))
                         {
                             throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
@@ -208,7 +226,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
         string? nextExpectedMember = null;
         if (box.ClosedAt is null && members.Count < capacity)
         {
-            if (kind == "INNER" && !string.IsNullOrWhiteSpace(context.ActiveWorkOrderSerialPrefix) && (context.ActiveWorkOrderStartSeq ?? 0) > 0)
+            if (kind == "INNER" && woStartSeq > 0)
             {
                 var innerBoxes = Sql.ReadList(connection,
                     "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo ORDER BY opened_at ASC, qr ASC;",
@@ -216,10 +234,10 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                 var boxIndex = innerBoxes.IndexOf(box.Qr);
                 if (boxIndex >= 0)
                 {
-                    nextExpectedMember = SerialSequenceRules.FormatSerial(
-                        context.ActiveWorkOrderSerialPrefix!,
-                        context.ActiveWorkOrderStartSeq!.Value + (long)boxIndex * capacity + members.Count,
-                        context.ActiveWorkOrderSeqDigits ?? 4);
+                    var expectedSeq = woStartSeq + (long)boxIndex * capacity + members.Count;
+                    nextExpectedMember = !string.IsNullOrWhiteSpace(woPrefix)
+                        ? SerialSequenceRules.FormatSerial(woPrefix, expectedSeq, woDigits)
+                        : $"*{SerialSequenceRules.FormatSeq(expectedSeq, woDigits)}";
                 }
             }
             else if (kind == "OUTER")
@@ -550,10 +568,23 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
         var openOuterQr = string.IsNullOrEmpty(woNum) ? null : Sql.ScalarText(connection,
             "SELECT qr FROM packing_boxes WHERE kind = 'OUTER' AND wo = @wo AND closed_at IS NULL LIMIT 1;", ("@wo", woNum));
 
+        var woSeq = !string.IsNullOrWhiteSpace(context.ActiveWorkOrderId)
+            ? Sql.ReadOne(connection,
+                "SELECT serial_prefix, start_seq, seq_digits FROM work_orders WHERE id = @woId;",
+                r => new
+                {
+                    Prefix = Sql.Text(r, "serial_prefix"),
+                    StartSeq = r.GetInt64(r.GetOrdinal("start_seq")),
+                    Digits = Sql.Int(r, "seq_digits"),
+                },
+                ("@woId", context.ActiveWorkOrderId))
+            : null;
+        var woPrefix = woSeq?.Prefix ?? context.ActiveWorkOrderSerialPrefix ?? string.Empty;
+        var woStartSeq = woSeq?.StartSeq ?? context.ActiveWorkOrderStartSeq ?? 0;
+        var woDigits = woSeq?.Digits ?? context.ActiveWorkOrderSeqDigits ?? 4;
+
         string? nextExpectedUnitSerial = null;
-        if (!string.IsNullOrEmpty(openInnerQr)
-            && !string.IsNullOrWhiteSpace(context.ActiveWorkOrderSerialPrefix)
-            && (context.ActiveWorkOrderStartSeq ?? 0) > 0)
+        if (!string.IsNullOrEmpty(openInnerQr) && woStartSeq > 0)
         {
             var innerBoxes = Sql.ReadList(connection,
                 "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo ORDER BY opened_at ASC, qr ASC;",
@@ -563,10 +594,10 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                 "SELECT COUNT(*) FROM packing_units WHERE inner_qr = @qr;", ("@qr", openInnerQr)));
             if (boxIndex >= 0 && memberCount < innerCap)
             {
-                nextExpectedUnitSerial = SerialSequenceRules.FormatSerial(
-                    context.ActiveWorkOrderSerialPrefix!,
-                    context.ActiveWorkOrderStartSeq!.Value + (long)boxIndex * innerCap + memberCount,
-                    context.ActiveWorkOrderSeqDigits ?? 4);
+                var expectedSeq = woStartSeq + (long)boxIndex * innerCap + memberCount;
+                nextExpectedUnitSerial = !string.IsNullOrWhiteSpace(woPrefix)
+                    ? SerialSequenceRules.FormatSerial(woPrefix, expectedSeq, woDigits)
+                    : $"*{SerialSequenceRules.FormatSeq(expectedSeq, woDigits)}";
             }
         }
 

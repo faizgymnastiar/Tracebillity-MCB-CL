@@ -35,11 +35,30 @@ public static class SerialSequenceRules
         return true;
     }
 
-    public static string FormatSerial(string prefix, long seq, int digits)
+    public static string FormatSeq(long seq, int digits)
     {
         var num = seq.ToString(CultureInfo.InvariantCulture);
-        var padded = num.Length >= digits ? num : num.PadLeft(digits, '0');
-        return prefix.Trim().ToUpperInvariant() + padded;
+        return num.Length >= digits ? num : num.PadLeft(digits, '0');
+    }
+
+    public static string FormatSerial(string prefix, long seq, int digits)
+    {
+        return prefix.Trim().ToUpperInvariant() + FormatSeq(seq, digits);
+    }
+
+    public static bool TryExtractPrefixForSeq(string serial, long expectedSeq, int seqDigits, out string prefix, out string expectedSuffix)
+    {
+        prefix = string.Empty;
+        expectedSuffix = FormatSeq(expectedSeq, seqDigits);
+        var normalized = (serial ?? string.Empty).Trim().ToUpperInvariant();
+        if (normalized.Length <= expectedSuffix.Length ||
+            !normalized.EndsWith(expectedSuffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        prefix = normalized[..^expectedSuffix.Length];
+        return prefix.Length > 0;
     }
 
     public static (int InnerBoxes, int OuterBoxes) ComputeExpectedCounts(int targetQty, int innerCapacity, int outerCapacity)
