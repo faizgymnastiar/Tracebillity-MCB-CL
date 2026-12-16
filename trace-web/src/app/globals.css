@@ -2551,8 +2551,8 @@ button.label-ns-card.active {
 
 /* Penggaris kalibrasi stiker box: hanya tercetak lewat tombol "Cetak penggaris". */
 .box-ruler { display: none; position: relative; background: white; overflow: hidden; }
-.box-ruler-tick { position: absolute; top: 0; width: 0.3mm; background: black; }
-.box-ruler-line { position: absolute; top: 0; bottom: 0; width: 0.15mm; background: black; }
+.box-ruler-tick { position: absolute; top: 0; width: 0; border-left: 0.3mm solid black; }
+.box-ruler-line { position: absolute; top: 0; bottom: 0; width: 0; border-left: 0.15mm solid black; }
 .box-ruler-number { position: absolute; font: 700 4mm/1 Arial, sans-serif; color: black; padding-left: 0.6mm; }
 @media print {
   html.box-ruler-print body > *:not(.box-ruler) { display: none !important; }

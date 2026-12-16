@@ -17,11 +17,11 @@ interface Calibration {
 }
 
 // Kepala cetak ARGOX X-3200 = 104 mm dan mencetak mulai tepi kirinya, sedangkan gulungan ditahan di
-// tengah. Gulungan Inner (75 mm) karenanya berada ±14,5 mm dari tepi kiri: halaman dibuat 104 mm dan
+// tengah. Gulungan Inner (75 mm) karenanya berada ±15 mm dari tepi kiri (diukur dengan penggaris): halaman dibuat 104 mm dan
 // stiker digeser ke sana. Outer (2 x 50 + 5 = 105 mm) sudah selebar kepala cetak.
 const defaultsFor = (namespace: string, rowWidth: number): Calibration =>
   namespace === 'INNER'
-    ? { paperWidth: 104, offsetX: 14.5, offsetY: 1, gapAdjust: 0, scale: 100 }
+    ? { paperWidth: 104, offsetX: 15, offsetY: 1, gapAdjust: 0, scale: 100 }
     : { paperWidth: rowWidth, offsetX: 0, offsetY: 0, gapAdjust: 0, scale: namespace === 'OUTER' ? 96 : 100 };
 
 function apply(calibration: Calibration): void {
