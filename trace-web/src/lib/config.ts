@@ -46,7 +46,6 @@ export const NG_STATION_CATALOG: NgStation[] = [
     label: 'ST-08: Laser QR Code',
     defects: ['DF-08: Marking Laser Tipis', 'DF-08: Hasil Laser Miring', 'DF-08: Other'],
   },
-  { id: 'ST-09', label: 'ST-09: Visual & Packing', defects: ['DF-09: Visual Tidak Sesuai', 'DF-09: Other'] },
 ];
 
 export const ALL_EXPORT_COLUMNS: ColumnCatalogItem[] = [

@@ -5,18 +5,20 @@ namespace Traceability.Domain;
 
 /// <summary>
 /// Aturan namespace, ID, payload QR, dan ID batch untuk stok label terpisah:
-/// NG (unit karantina), INNER (kemasan inner box), dan OUTER (kemasan outer box).
+/// INT (ID Internal unit), INNER (kemasan inner box), dan OUTER (kemasan outer box).
+/// Namespace NG tetap didukung untuk rekaman historis.
 /// </summary>
 public static class StockLabelRules
 {
+    public const string Internal = "INT";
     public const string Ng = "NG";
     public const string Inner = "INNER";
     public const string Outer = "OUTER";
 
-    public static readonly string[] AllNamespaces = { Ng, Inner, Outer };
+    public static readonly string[] AllNamespaces = { Internal, Inner, Outer };
 
     private static readonly Regex AnyLabelPattern =
-        new(@"^(NG|INNER|OUTER)[:\-](?:([1-9][0-9]?P)[:\-])?(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(INT|NG|INNER|OUTER)[:\-](?:([1-9][0-9]?P)[:\-])?(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex PolePattern = new(@"^[1-9][0-9]?P$", RegexOptions.Compiled);
 
@@ -35,14 +37,15 @@ public static class StockLabelRules
 
     public static string? NormalizeNamespace(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return Ng;
+        if (string.IsNullOrWhiteSpace(raw)) return Internal;
         var candidate = raw.Trim().ToUpperInvariant();
+        if (candidate == "INTERNAL") candidate = Internal;
+        if (candidate == Ng) return Ng;
         return AllNamespaces.Contains(candidate, StringComparer.Ordinal) ? candidate : null;
     }
 
     public static bool IsKnownNamespace(string? raw) =>
-        !string.IsNullOrWhiteSpace(raw) &&
-        AllNamespaces.Contains(raw.Trim().ToUpperInvariant(), StringComparer.Ordinal);
+        !string.IsNullOrWhiteSpace(raw) && NormalizeNamespace(raw) is not null;
 
     public static string PayloadPrefix(string ns) => RequireNamespace(ns) + ":";
 
@@ -60,7 +63,7 @@ public static class StockLabelRules
         var canonical = RequireNamespace(ns);
         GuardSeq(seq);
         if (string.IsNullOrEmpty(pole)) return canonical + ":" + Digits(seq);
-        if (canonical == Ng || NormalizePole(pole) is not { } code)
+        if (canonical is Internal or Ng || NormalizePole(pole) is not { } code)
             throw new ArgumentException($"Pole \"{pole}\" tidak berlaku untuk label {canonical}.", nameof(pole));
         return canonical + ":" + code + ":" + Digits(seq);
     }
@@ -88,7 +91,9 @@ public static class StockLabelRules
 
         var match = AnyLabelPattern.Match((raw ?? string.Empty).Trim());
         if (!match.Success ||
-            (match.Groups[2].Success && match.Groups[1].Value.Equals(Ng, StringComparison.OrdinalIgnoreCase)) ||
+            (match.Groups[2].Success &&
+             (match.Groups[1].Value.Equals(Internal, StringComparison.OrdinalIgnoreCase) ||
+              match.Groups[1].Value.Equals(Ng, StringComparison.OrdinalIgnoreCase))) ||
             !long.TryParse(match.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ||
             parsed <= 0 ||
             parsed > NgLabelRules.MaxSeq)
@@ -124,22 +129,21 @@ public static class StockLabelRules
 }
 
 /// <summary>
-/// Kontrak khusus payload QR label internal NG (Fase 2 & Fase 3, SSOT §4 dan §6).
-/// Tetap membatasi validasi ke namespace "NG" agar Scan NG dan OK Akhir tidak menerima QR box.
+/// Kontrak khusus payload QR ID Internal unit (INT:000001; kompatibel dengan NG:000001 historis).
 /// </summary>
 public static class NgLabelRules
 {
-    public const string Namespace = StockLabelRules.Ng;
-    public const string PayloadPrefix = "NG:";
-    public const string IdPrefix = "NG-";
+    public const string Namespace = StockLabelRules.Internal;
+    public const string PayloadPrefix = "INT:";
+    public const string IdPrefix = "INT-";
     public const int SeqDigits = 6;
     public const long MaxSeq = 999_999_999_999L;
 
     private static readonly Regex PayloadPattern =
-        new(@"^NG:(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(INT|NG):(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex IdPattern =
-        new(@"^NG-(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(INT|NG)-(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public static string BuildLabelId(long seq) => StockLabelRules.BuildLabelId(Namespace, seq);
 
@@ -150,14 +154,14 @@ public static class NgLabelRules
         seq = 0;
         labelId = string.Empty;
         var match = PayloadPattern.Match((raw ?? string.Empty).Trim());
-        if (!match.Success || !long.TryParse(match.Groups[1].Value, NumberStyles.None,
+        if (!match.Success || !long.TryParse(match.Groups[2].Value, NumberStyles.None,
                 CultureInfo.InvariantCulture, out var parsed) || parsed <= 0 || parsed > MaxSeq)
         {
             return false;
         }
 
         seq = parsed;
-        labelId = BuildLabelId(parsed);
+        labelId = StockLabelRules.BuildLabelId(match.Groups[1].Value.ToUpperInvariant(), parsed);
         return true;
     }
 
@@ -165,7 +169,7 @@ public static class NgLabelRules
     {
         seq = 0;
         var match = IdPattern.Match((raw ?? string.Empty).Trim());
-        if (!match.Success || !long.TryParse(match.Groups[1].Value, NumberStyles.None,
+        if (!match.Success || !long.TryParse(match.Groups[2].Value, NumberStyles.None,
                 CultureInfo.InvariantCulture, out var parsed) || parsed <= 0 || parsed > MaxSeq)
         {
             return false;
@@ -217,7 +221,7 @@ public static class QrClassifier
 
     public static string Describe(QrPayloadKind kind) => kind switch
     {
-        QrPayloadKind.InternalLabel => "QR label internal (NG:)",
+        QrPayloadKind.InternalLabel => "QR ID Internal (INT:)",
         QrPayloadKind.ProductSerial => "QR serial produk",
         QrPayloadKind.InnerBox => "QR inner box (INNER:)",
         QrPayloadKind.OuterBox => "QR outer box (OUTER:)",

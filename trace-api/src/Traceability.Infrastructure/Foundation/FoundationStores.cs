@@ -145,7 +145,7 @@ public sealed class AccountStore
     {
         using var connection = _db.OpenConnection();
         var account = Sql.ReadOne(connection,
-            "SELECT id, email, full_name, password_hash, status, must_change_password, created_at_utc, updated_at_utc " +
+            "SELECT id, email, full_name, password_hash, status, must_change_password, assigned_line_id, created_at_utc, updated_at_utc " +
             "FROM accounts WHERE lower(email) = lower(@email);", MapAccount,
             ("@email", email));
         return account is null ? null : WithPermissions(connection, account);
@@ -155,7 +155,7 @@ public sealed class AccountStore
     {
         using var connection = _db.OpenConnection();
         var account = Sql.ReadOne(connection,
-            "SELECT id, email, full_name, password_hash, status, must_change_password, created_at_utc, updated_at_utc " +
+            "SELECT id, email, full_name, password_hash, status, must_change_password, assigned_line_id, created_at_utc, updated_at_utc " +
             "FROM accounts WHERE id = @id;", MapAccount,
             ("@id", id));
         return account is null ? null : WithPermissions(connection, account);
@@ -165,7 +165,7 @@ public sealed class AccountStore
     {
         using var connection = _db.OpenConnection();
         var accounts = Sql.ReadList(connection,
-            "SELECT id, email, full_name, password_hash, status, must_change_password, created_at_utc, updated_at_utc " +
+            "SELECT id, email, full_name, password_hash, status, must_change_password, assigned_line_id, created_at_utc, updated_at_utc " +
             "FROM accounts ORDER BY lower(full_name);", MapAccount);
         foreach (var account in accounts) WithPermissions(connection, account);
         return accounts;
@@ -176,11 +176,12 @@ public sealed class AccountStore
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
         Sql.Execute(connection,
-            "INSERT INTO accounts (id, email, full_name, password_hash, status, must_change_password, created_at_utc, updated_at_utc) " +
-            "VALUES (@id, @email, @fullName, @hash, @status, @mustChange, @createdAt, @updatedAt);",
+            "INSERT INTO accounts (id, email, full_name, password_hash, status, must_change_password, assigned_line_id, created_at_utc, updated_at_utc) " +
+            "VALUES (@id, @email, @fullName, @hash, @status, @mustChange, @assignedLineId, @createdAt, @updatedAt);",
             ("@id", account.Id), ("@email", account.Email), ("@fullName", account.FullName),
             ("@hash", account.PasswordHash), ("@status", account.Status),
             ("@mustChange", account.MustChangePassword ? 1 : 0),
+            ("@assignedLineId", account.AssignedLineId),
             ("@createdAt", account.CreatedAtUtc), ("@updatedAt", account.UpdatedAtUtc));
         ReplacePermissions(connection, account.Id, permissions);
         transaction.Commit();
@@ -192,9 +193,9 @@ public sealed class AccountStore
         using var transaction = Sql.BeginWrite(connection);
         Sql.Execute(connection,
             "UPDATE accounts SET full_name = @fullName, password_hash = @hash, status = @status, " +
-            "must_change_password = @mustChange, updated_at_utc = @updatedAt WHERE id = @id;",
+            "must_change_password = @mustChange, assigned_line_id = @assignedLineId, updated_at_utc = @updatedAt WHERE id = @id;",
             ("@fullName", account.FullName), ("@hash", account.PasswordHash), ("@status", account.Status),
-            ("@mustChange", account.MustChangePassword ? 1 : 0),
+            ("@mustChange", account.MustChangePassword ? 1 : 0), ("@assignedLineId", account.AssignedLineId),
             ("@updatedAt", account.UpdatedAtUtc), ("@id", account.Id));
         if (permissions is not null) ReplacePermissions(connection, account.Id, permissions);
         transaction.Commit();
@@ -204,9 +205,10 @@ public sealed class AccountStore
     {
         using var connection = _db.OpenConnection();
         Sql.Execute(connection,
-            "INSERT INTO auth_sessions (id, account_id, token_hash, created_at_utc, expires_at_utc, last_seen_utc, revoked_at_utc) " +
-            "VALUES (@id, @accountId, @tokenHash, @createdAt, @expiresAt, @lastSeen, NULL);",
+            "INSERT INTO auth_sessions (id, account_id, token_hash, selected_line_id, created_at_utc, expires_at_utc, last_seen_utc, revoked_at_utc) " +
+            "VALUES (@id, @accountId, @tokenHash, @selectedLineId, @createdAt, @expiresAt, @lastSeen, NULL);",
             ("@id", session.Id), ("@accountId", session.AccountId), ("@tokenHash", session.TokenHash),
+            ("@selectedLineId", session.SelectedLineId),
             ("@createdAt", session.CreatedAtUtc), ("@expiresAt", session.ExpiresAtUtc),
             ("@lastSeen", session.LastSeenAtUtc));
     }
@@ -215,19 +217,29 @@ public sealed class AccountStore
     {
         using var connection = _db.OpenConnection();
         return Sql.ReadOne(connection,
-            "SELECT id, account_id, token_hash, created_at_utc, expires_at_utc, last_seen_utc, revoked_at_utc " +
+            "SELECT id, account_id, token_hash, selected_line_id, created_at_utc, expires_at_utc, last_seen_utc, revoked_at_utc " +
             "FROM auth_sessions WHERE token_hash = @tokenHash;",
             (reader) => new AuthSessionRecord
             {
                 Id = Sql.Text(reader, "id"),
                 AccountId = Sql.Text(reader, "account_id"),
                 TokenHash = Sql.Text(reader, "token_hash"),
+                SelectedLineId = Sql.NullableText(reader, "selected_line_id"),
                 CreatedAtUtc = Sql.Text(reader, "created_at_utc"),
                 ExpiresAtUtc = Sql.Text(reader, "expires_at_utc"),
                 LastSeenAtUtc = Sql.Text(reader, "last_seen_utc"),
                 RevokedAtUtc = Sql.NullableText(reader, "revoked_at_utc"),
             },
             ("@tokenHash", tokenHash));
+    }
+
+    public void UpdateSelectedLine(string sessionId, string? lineId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return;
+        using var connection = _db.OpenConnection();
+        Sql.Execute(connection,
+            "UPDATE auth_sessions SET selected_line_id = @lineId WHERE id = @id;",
+            ("@lineId", lineId), ("@id", sessionId));
     }
 
     public void TouchSession(string sessionId, string nowUtc)
@@ -289,6 +301,7 @@ public sealed class AccountStore
         PasswordHash = Sql.Text(reader, "password_hash"),
         Status = Sql.Text(reader, "status"),
         MustChangePassword = Sql.Bool(reader, "must_change_password"),
+        AssignedLineId = Sql.NullableText(reader, "assigned_line_id"),
         CreatedAtUtc = Sql.Text(reader, "created_at_utc"),
         UpdatedAtUtc = Sql.Text(reader, "updated_at_utc"),
     };
@@ -505,6 +518,30 @@ public sealed class ProductionStore
 
     public ProductionStore(TraceDb db) => _db = db;
 
+    public List<ProductionSessionRecord> ListActiveSessions()
+    {
+        using var connection = _db.OpenConnection();
+        var sessions = Sql.ReadList(connection,
+            "SELECT * FROM production_sessions WHERE ended_at_utc IS NULL " +
+            "ORDER BY started_at_utc DESC, id DESC;",
+            MapSession);
+        foreach (var session in sessions) session.WorkOrders = WorkOrdersFor(connection, session.Id);
+        return sessions;
+    }
+
+    public ProductionSessionRecord? FindActiveByLine(string lineId)
+    {
+        if (string.IsNullOrWhiteSpace(lineId)) return null;
+        using var connection = _db.OpenConnection();
+        var session = Sql.ReadOne(connection,
+            "SELECT * FROM production_sessions WHERE line_id = @lineId AND ended_at_utc IS NULL " +
+            "ORDER BY started_at_utc DESC LIMIT 1;",
+            MapSession,
+            ("@lineId", lineId));
+        if (session is not null) session.WorkOrders = WorkOrdersFor(connection, session.Id);
+        return session;
+    }
+
     public ProductionSessionRecord? FindActiveForAccount(string accountId)
     {
         using var connection = _db.OpenConnection();
@@ -531,12 +568,12 @@ public sealed class ProductionStore
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
         session.ContextVersion = checked((int)Sql.ScalarLong(connection,
-            "SELECT COALESCE(MAX(context_version), 0) + 1 FROM production_sessions WHERE account_id = @accountId;",
-            ("@accountId", session.AccountId)));
+            "SELECT COALESCE(MAX(context_version), 0) + 1 FROM production_sessions WHERE line_id = @lineId;",
+            ("@lineId", session.LineId)));
         Sql.Execute(connection,
             "UPDATE production_sessions SET ended_at_utc = @started, active_work_order_id = NULL " +
-            "WHERE account_id = @accountId AND ended_at_utc IS NULL;",
-            ("@started", session.StartedAtUtc), ("@accountId", session.AccountId));
+            "WHERE line_id = @lineId AND ended_at_utc IS NULL;",
+            ("@started", session.StartedAtUtc), ("@lineId", session.LineId));
         Sql.Execute(connection,
             "INSERT INTO production_sessions (id, account_id, operator_name, shift_id, line_id, sku_id, " +
             "shift_code, shift_name, line_code, line_name, sku_code, sku_name, family_code, " +
@@ -599,6 +636,16 @@ public sealed class ProductionStore
         return Sql.ScalarLong(connection,
             "SELECT COUNT(1) FROM work_orders WHERE session_id = @sessionId AND lower(number) = lower(@number);",
             ("@sessionId", sessionId), ("@number", number)) > 0;
+    }
+
+    public bool ActiveWorkOrderNumberTakenElsewhere(string excludeSessionId, string number)
+    {
+        using var connection = _db.OpenConnection();
+        return Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM work_orders w " +
+            "JOIN production_sessions s ON s.id = w.session_id " +
+            "WHERE s.ended_at_utc IS NULL AND s.id <> @excludeId AND lower(w.number) = lower(@number);",
+            ("@excludeId", excludeSessionId), ("@number", number)) > 0;
     }
 
     private static void InsertWorkOrderCore(DbConnection connection, string sessionId, WorkOrderRecord workOrder)

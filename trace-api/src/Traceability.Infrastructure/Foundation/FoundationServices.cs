@@ -13,14 +13,16 @@ namespace Traceability.Infrastructure.Foundation;
 public sealed class AccountService : IAccountService
 {
     private readonly AccountStore _store;
+    private readonly MasterCatalogStore _catalog;
     private readonly IProductionSessionService _production;
     private readonly IPasswordHasher _hasher;
     private readonly TraceDbOptions _options;
 
-    public AccountService(AccountStore store, IProductionSessionService production,
+    public AccountService(AccountStore store, MasterCatalogStore catalog, IProductionSessionService production,
         IPasswordHasher hasher, TraceDbOptions options)
     {
         _store = store;
+        _catalog = catalog;
         _production = production;
         _hasher = hasher;
         _options = options;
@@ -56,16 +58,18 @@ public sealed class AccountService : IAccountService
             Id = Guid.NewGuid().ToString("N"),
             AccountId = account.Id,
             TokenHash = HashToken(token),
+            SelectedLineId = account.AssignedLineId,
             CreatedAtUtc = now.ToString("O"),
             ExpiresAtUtc = expires.ToString("O"),
             LastSeenAtUtc = now.ToString("O"),
         });
 
+        var strictLine = !string.IsNullOrWhiteSpace(account.AssignedLineId);
         return new LoginResultDto
         {
             Token = token,
             ExpiresAtUtc = expires.ToString("O"),
-            Profile = ToProfile(account, _production.GetCurrent(account.Id)),
+            Profile = ToProfile(account, _production.GetCurrent(account.Id, account.AssignedLineId, strictLine)),
         };
     }
 
@@ -96,14 +100,20 @@ public sealed class AccountService : IAccountService
 
         _store.TouchSession(session.Id, DateTimeOffset.UtcNow.ToString("O"));
 
+        var strictLine = !string.IsNullOrWhiteSpace(account.AssignedLineId);
+        var preferredLine = strictLine ? account.AssignedLineId : session.SelectedLineId;
+
         return new CallerPrincipal
         {
             AccountId = account.Id,
             Email = account.Email,
             FullName = account.FullName,
             MustChangePassword = account.MustChangePassword,
+            SessionId = session.Id,
+            AssignedLineId = account.AssignedLineId,
+            SelectedLineId = session.SelectedLineId,
             Permissions = account.Permissions,
-            Production = includeProduction ? _production.GetCurrent(account.Id) : null,
+            Production = includeProduction ? _production.GetCurrent(account.Id, preferredLine, strictLine) : null,
         };
     }
 
@@ -152,6 +162,7 @@ public sealed class AccountService : IAccountService
             throw FoundationErrors.BadRequest("ACCOUNT_PERMISSIONS", "Pilih minimal satu hak operasi.");
         }
 
+        var assignedLineId = NormalizeLineId(input.AssignedLineId);
         var nowUtc = DateTimeOffset.UtcNow.ToString("O");
         var account = new AccountRecord
         {
@@ -161,6 +172,7 @@ public sealed class AccountService : IAccountService
             PasswordHash = _hasher.Hash(input.Password),
             Status = EntityStatus.Active,
             MustChangePassword = false,
+            AssignedLineId = assignedLineId,
             CreatedAtUtc = nowUtc,
             UpdatedAtUtc = nowUtc,
             Permissions = permissions,
@@ -176,6 +188,10 @@ public sealed class AccountService : IAccountService
 
         if (!string.IsNullOrWhiteSpace(input.FullName)) account.FullName = input.FullName.Trim();
         if (!string.IsNullOrWhiteSpace(input.Status)) account.Status = EntityStatus.Normalize(input.Status);
+        if (input.AssignedLineId is not null)
+        {
+            account.AssignedLineId = NormalizeLineId(input.AssignedLineId);
+        }
         if (!string.IsNullOrWhiteSpace(input.NewPassword))
         {
             if (input.NewPassword.Length < 8)
@@ -288,6 +304,15 @@ public sealed class AccountService : IAccountService
             : $"Admin awal \"{normalizedEmail}\" dibuat dari konfigurasi environment.";
     }
 
+    private string? NormalizeLineId(string? lineId)
+    {
+        if (string.IsNullOrWhiteSpace(lineId)) return null;
+        var trimmed = lineId.Trim();
+        var line = _catalog.FindLine(trimmed)
+            ?? throw FoundationErrors.BadRequest("LINE_INVALID", "Line yang dipilih tidak ditemukan.");
+        return line.Id;
+    }
+
     private AuthProfileDto ToProfile(AccountRecord account, ProductionContextDto? production)
     {
         return new AuthProfileDto
@@ -297,6 +322,7 @@ public sealed class AccountService : IAccountService
             FullName = account.FullName,
             Status = account.Status,
             MustChangePassword = account.MustChangePassword,
+            AssignedLineId = account.AssignedLineId,
             Permissions = account.Permissions,
             Production = production,
         };
@@ -309,6 +335,7 @@ public sealed class AccountService : IAccountService
         FullName = account.FullName,
         Status = account.Status,
         MustChangePassword = account.MustChangePassword,
+        AssignedLineId = account.AssignedLineId,
         Permissions = account.Permissions,
         CreatedAtUtc = account.CreatedAtUtc,
     };
@@ -594,22 +621,65 @@ public sealed class ProductionSessionService : IProductionSessionService
 {
     private readonly ProductionStore _store;
     private readonly MasterCatalogStore _catalog;
+    private readonly AccountStore _accounts;
     private readonly IConfigService _config;
 
-    public ProductionSessionService(ProductionStore store, MasterCatalogStore catalog, IConfigService config)
+    public ProductionSessionService(ProductionStore store, MasterCatalogStore catalog,
+        AccountStore accounts, IConfigService config)
     {
         _store = store;
         _catalog = catalog;
+        _accounts = accounts;
         _config = config;
     }
 
-    public ProductionContextDto? GetCurrent(string accountId)
+    public ProductionContextDto? GetCurrent(string accountId, string? preferredLineId = null, bool strictLine = false)
     {
-        var session = _store.FindActiveForAccount(accountId);
-        return session is null ? null : ToContext(session);
+        if (!string.IsNullOrWhiteSpace(preferredLineId))
+        {
+            var byLine = _store.FindActiveByLine(preferredLineId);
+            if (byLine is not null) return ToContext(byLine);
+            if (strictLine) return null;
+        }
+
+        var active = _store.ListActiveSessions();
+        if (active.Count == 0) return null;
+        var owned = active.FirstOrDefault(item => string.Equals(item.AccountId, accountId, StringComparison.Ordinal));
+        return ToContext(owned ?? active[0]);
     }
 
-    public ProductionContextDto Start(string accountId, string operatorName, StartProductionInput input)
+    public ProductionOverviewDto GetOverview(CallerPrincipal caller)
+    {
+        var strictLine = !string.IsNullOrWhiteSpace(caller.AssignedLineId);
+        var active = _store.ListActiveSessions().Select(ToContext).ToList();
+        var current = caller.Production ?? GetCurrent(caller.AccountId,
+            strictLine ? caller.AssignedLineId : caller.SelectedLineId, strictLine);
+        return new ProductionOverviewDto
+        {
+            Active = current is not null,
+            CanManage = caller.CanManageProduction(),
+            LockedLineId = caller.AssignedLineId,
+            Production = current,
+            ActiveSessions = active,
+        };
+    }
+
+    public ProductionContextDto SelectLine(CallerPrincipal caller, string lineId)
+    {
+        if (!string.IsNullOrWhiteSpace(caller.AssignedLineId) &&
+            !string.Equals(caller.AssignedLineId, lineId, StringComparison.Ordinal))
+        {
+            throw FoundationErrors.Forbidden("Akun Anda dikunci pada Line tertentu dan tidak dapat pindah Line.");
+        }
+
+        var session = _store.FindActiveByLine(lineId)
+            ?? throw FoundationErrors.Conflict("NO_PRODUCTION_SESSION",
+                "Belum ada sesi produksi aktif pada Line yang dipilih.");
+        _accounts.UpdateSelectedLine(caller.SessionId, session.LineId);
+        return ToContext(session);
+    }
+
+    public ProductionContextDto Start(CallerPrincipal caller, StartProductionInput input)
     {
         var shift = _catalog.FindShift(input.ShiftId ?? string.Empty);
         if (shift is null || !string.Equals(shift.Status, EntityStatus.Active, StringComparison.Ordinal))
@@ -617,7 +687,10 @@ public sealed class ProductionSessionService : IProductionSessionService
             throw FoundationErrors.BadRequest("SHIFT_INVALID", "Shift tidak ditemukan atau sudah nonaktif.");
         }
 
-        var line = _catalog.FindLine(input.LineId ?? string.Empty);
+        var targetLineId = !string.IsNullOrWhiteSpace(caller.AssignedLineId)
+            ? caller.AssignedLineId!
+            : (input.LineId ?? string.Empty);
+        var line = _catalog.FindLine(targetLineId);
         if (line is null || !string.Equals(line.Status, EntityStatus.Active, StringComparison.Ordinal))
         {
             throw FoundationErrors.BadRequest("LINE_INVALID", "Line tidak ditemukan atau sudah nonaktif.");
@@ -653,8 +726,8 @@ public sealed class ProductionSessionService : IProductionSessionService
         var session = new ProductionSessionRecord
         {
             Id = Guid.NewGuid().ToString("N"),
-            AccountId = accountId,
-            OperatorName = operatorName,
+            AccountId = caller.AccountId,
+            OperatorName = caller.FullName,
             ShiftId = shift.Id,
             LineId = line.Id,
             SkuId = sku.Id,
@@ -676,7 +749,13 @@ public sealed class ProductionSessionService : IProductionSessionService
         var workOrderNumbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var draft in input.WorkOrders)
         {
-            session.WorkOrders.Add(NewWorkOrder(session.Id, draft, workOrderNumbers, pole.Name, pole.InnerCapacity));
+            var wo = NewWorkOrder(session.Id, draft, workOrderNumbers, pole.Name, pole.InnerCapacity);
+            if (_store.ActiveWorkOrderNumberTakenElsewhere(session.Id, wo.Number))
+            {
+                throw FoundationErrors.Conflict("WO_DUPLICATE",
+                    $"Nomor WO \"{wo.Number}\" sedang aktif pada Line lain.");
+            }
+            session.WorkOrders.Add(wo);
         }
 
         var activeNumber = (input.ActiveWorkOrderNumber ?? string.Empty).Trim();
@@ -684,47 +763,70 @@ public sealed class ProductionSessionService : IProductionSessionService
             ? session.WorkOrders[0].Id
             : MatchWorkOrder(session, activeNumber).Id;
 
-        // Satu operator hanya satu sesi produksi aktif; sesi lama ditutup otomatis.
+        // Satu Line hanya satu sesi produksi aktif; sesi lama di Line tersebut ditutup otomatis.
         _store.InsertSession(session);
+        if (string.IsNullOrWhiteSpace(caller.AssignedLineId))
+        {
+            _accounts.UpdateSelectedLine(caller.SessionId, line.Id);
+        }
         return ToContext(session);
     }
 
-    public ProductionContextDto SetActiveWorkOrder(string accountId, string workOrderNumber)
+    public ProductionContextDto SetActiveWorkOrder(CallerPrincipal caller, string workOrderNumber, string? lineId = null)
     {
-        var session = RequireActiveSession(accountId);
+        var session = RequireTargetSession(caller, lineId);
         var workOrder = MatchWorkOrder(session, workOrderNumber);
 
-        // WO valid terhadap sesi & SKU-nya (SKU melekat pada sesi, jadi dijamin konsisten).
         session.ActiveWorkOrderId = workOrder.Id;
         session.ContextVersion += 1;
         _store.SetActiveWorkOrder(session.Id, workOrder.Id, session.ContextVersion);
         return ToContext(session);
     }
 
-    public ProductionContextDto AddWorkOrder(string accountId, WorkOrderInput input)
+    public ProductionContextDto AddWorkOrder(CallerPrincipal caller, WorkOrderInput input, string? lineId = null)
     {
-        var session = RequireActiveSession(accountId);
+        var session = RequireTargetSession(caller, lineId);
         var poleName = string.IsNullOrWhiteSpace(session.PoleName) ? "MCB" : session.PoleName;
         var innerCap = session.InnerCapacity > 0 ? session.InnerCapacity : 12;
         var workOrder = NewWorkOrder(session.Id, input,
             new HashSet<string>(session.WorkOrders.Select(item => item.Number), StringComparer.OrdinalIgnoreCase),
             poleName, innerCap);
+        if (_store.ActiveWorkOrderNumberTakenElsewhere(session.Id, workOrder.Number))
+        {
+            throw FoundationErrors.Conflict("WO_DUPLICATE",
+                $"Nomor WO \"{workOrder.Number}\" sedang aktif pada Line lain.");
+        }
         _store.InsertWorkOrder(session.Id, workOrder);
         session.WorkOrders.Add(workOrder);
         return ToContext(session);
     }
 
-    public void End(string accountId)
+    public void End(CallerPrincipal caller, string? lineId = null)
     {
-        var session = RequireActiveSession(accountId);
+        var session = RequireTargetSession(caller, lineId);
         _store.EndSession(session.Id, DateTimeOffset.UtcNow.ToString("O"), session.ContextVersion + 1);
     }
 
-    private ProductionSessionRecord RequireActiveSession(string accountId)
+    private ProductionSessionRecord RequireTargetSession(CallerPrincipal caller, string? requestedLineId)
     {
-        return _store.FindActiveForAccount(accountId)
-            ?? throw FoundationErrors.Conflict("NO_PRODUCTION_SESSION",
-                "Belum ada sesi produksi aktif. Gunakan Mulai produksi di beranda.");
+        var targetLine = !string.IsNullOrWhiteSpace(caller.AssignedLineId)
+            ? caller.AssignedLineId
+            : (!string.IsNullOrWhiteSpace(requestedLineId) ? requestedLineId.Trim() : caller.SelectedLineId);
+
+        if (!string.IsNullOrWhiteSpace(targetLine))
+        {
+            var byLine = _store.FindActiveByLine(targetLine);
+            if (byLine is not null) return byLine;
+        }
+
+        var active = _store.ListActiveSessions();
+        if (active.Count > 0 && string.IsNullOrWhiteSpace(caller.AssignedLineId))
+        {
+            return active[0];
+        }
+
+        throw FoundationErrors.Conflict("NO_PRODUCTION_SESSION",
+            "Belum ada sesi produksi aktif pada Line ini. Gunakan Mulai produksi di beranda.");
     }
 
     private WorkOrderRecord NewWorkOrder(string sessionId, WorkOrderInput input, HashSet<string> taken,
@@ -831,6 +933,7 @@ public sealed class ProductionSessionService : IProductionSessionService
             OperatorName = session.OperatorName,
             ShiftCode = session.ShiftCode,
             ShiftName = session.ShiftName,
+            LineId = session.LineId,
             LineCode = session.LineCode,
             LineName = session.LineName,
             SkuCode = session.SkuCode,

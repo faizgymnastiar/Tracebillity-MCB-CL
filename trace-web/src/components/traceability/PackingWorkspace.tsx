@@ -431,6 +431,13 @@ interface HistoryRow {
 interface HistoryDetail {
   history: {
     unit: { serial: string | null; labelId: string | null };
+    stationScans?: {
+      id: string;
+      stageCode: string;
+      stageName: string;
+      actorName: string;
+      occurredAtUtc: string;
+    }[];
     ngEvents: { id: string; stageCode: string; defectName: string; actorName: string; occurredAtUtc: string }[];
     reworkEvents: { id: string; attemptNo: number; action: string; actorName: string; performedAtUtc: string }[];
     okScan: { workOrderTargetNumber: string; occurredAtUtc: string } | null;
@@ -441,8 +448,10 @@ interface HistoryDetail {
 
 const timeFormat = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' });
 const historyStatuses: Record<string, { label: string; tone: Tone }> = {
+  IN_PROGRESS: { label: 'Proses Station', tone: 'info' },
+  READY_PAIRING: { label: 'Siap Pairing SN', tone: 'ok' },
   OK_FINAL: { label: 'OK akhir', tone: 'ok' },
-  NG_QUARANTINE: { label: 'Karantina NG', tone: 'ng' },
+  NG_QUARANTINE: { label: 'Menunggu Repair', tone: 'ng' },
   REWORK_RETEST: { label: 'Uji ulang', tone: 'rework' },
   QC_HOLD: { label: 'Tahan QC', tone: 'ng' },
 };
@@ -517,7 +526,7 @@ export function PackingHistory({
         }}>
           <ScanCodePreview value={search} />
           <label>
-            Serial, ID NG, box, atau WO
+            Serial, ID Internal, box, atau WO
             <input
               {...scanInputProps}
               ref={searchInput}
@@ -552,7 +561,7 @@ export function PackingHistory({
             <table>
               <thead>
                 <tr>
-                  <th>Serial / ID NG</th><th>Status</th><th>SKU</th><th>WO asal</th>
+                  <th>Serial / ID Internal</th><th>Status</th><th>SKU</th><th>WO asal</th>
                   <th>WO tujuan</th><th>Klien tujuan</th><th>Inner</th><th>Outer</th><th>Waktu (WIB)</th>
                 </tr>
               </thead>
@@ -585,7 +594,7 @@ export function PackingHistory({
       {detail && <Panel title={`Jejak ${detail.history.unit.serial ?? detail.history.unit.labelId}`}
         actions={<button type="button" onClick={() => setDetail(null)}>Tutup detail</button>}>
         <dl className="unit-history-boxes">
-          <div><dt>ID NG</dt><dd>{detail.history.unit.labelId ?? '—'}</dd></div>
+          <div><dt>ID Internal</dt><dd>{detail.history.unit.labelId ?? '—'}</dd></div>
           <div><dt>Inner</dt><dd>{detail.chain?.inner ?? '—'}</dd></div>
           <div><dt>Outer</dt><dd>{detail.chain?.outer ?? '—'}</dd></div>
           <div><dt>WO tujuan</dt><dd>{detail.destination?.workOrder ?? '—'}</dd></div>
@@ -593,17 +602,21 @@ export function PackingHistory({
           <div><dt>Referensi pengiriman</dt><dd>{detail.destination?.shippingReference ?? '—'}</dd></div>
         </dl>
         <ol className="unit-history-timeline">{[
+          ...(detail.history.stationScans ?? []).map((item) => ({
+            id: item.id, time: item.occurredAtUtc,
+            message: `OK Station ${item.stageCode} (${item.stageName}) · ${item.actorName}`
+          })),
           ...detail.history.ngEvents.map((item) => ({
             id: item.id, time: item.occurredAtUtc,
             message: `NG ${item.stageCode} · ${item.defectName} · ${item.actorName}`
           })),
           ...detail.history.reworkEvents.map((item) => ({
             id: item.id, time: item.performedAtUtc,
-            message: `Rework ${item.attemptNo} · ${item.action} · ${item.actorName}`
+            message: `Repair ${item.attemptNo} · ${item.action} · ${item.actorName}`
           })),
           ...(detail.history.okScan ? [{
             id: 'ok', time: detail.history.okScan.occurredAtUtc,
-            message: `OK akhir · WO ${detail.history.okScan.workOrderTargetNumber}`
+            message: `Pairing SN · WO ${detail.history.okScan.workOrderTargetNumber}`
           }] : []),
         ].sort((a, b) => a.time.localeCompare(b.time)).map((item) =>
           <li key={item.id}><time dateTime={item.time}>{timeFormat.format(new Date(item.time))} WIB</time><strong>{item.message}</strong></li>)}</ol>

@@ -11,13 +11,11 @@ namespace Traceability.Api.Controllers;
 [Route("api/v1/production")]
 public sealed class ProductionController : BaseApiController
 {
-    /// <summary>Hak yang memperbolehkan menjalankan operasi lantai produksi.</summary>
-    private static readonly string[] FloorPermissions =
+    private static readonly string[] ManagePermissions =
     [
-        PermissionCatalog.ScanUnit,
-        PermissionCatalog.ScanInner,
-        PermissionCatalog.ScanOuter,
-        PermissionCatalog.NgRecord,
+        PermissionCatalog.ProductionManage,
+        PermissionCatalog.AdminMaster,
+        PermissionCatalog.AdminAccounts,
     ];
 
     private readonly IProductionSessionService _production;
@@ -29,46 +27,56 @@ public sealed class ProductionController : BaseApiController
         _production = production;
     }
 
-    public sealed record ActiveWorkOrderRequest(string? Number);
+    public sealed record ActiveWorkOrderRequest(string? Number, string? LineId);
 
-    /// <summary>Konteks produksi aktif milik akun login (atau penanda belum mulai).</summary>
+    public sealed record SelectLineRequest(string? LineId);
+
+    /// <summary>Konteks produksi aktif untuk Line yang diikuti akun login beserta sesi Line aktif.</summary>
     [HttpGet("current")]
     public IActionResult Current()
     {
         var caller = RequireLoggedIn();
-        return Ok(new { active = caller.Production is not null, production = caller.Production });
+        return Ok(_production.GetOverview(caller));
     }
 
-    /// <summary>Mulai sesi produksi dengan snapshot master + daftar WO.</summary>
+    /// <summary>Pilih Line aktif untuk sesi login saat ini (ditolak jika akun dikunci ke 1 Line).</summary>
+    [HttpPut("select-line")]
+    public IActionResult SelectLine([FromBody] SelectLineRequest request)
+    {
+        var caller = RequireLoggedIn();
+        return Ok(_production.SelectLine(caller, request.LineId ?? string.Empty));
+    }
+
+    /// <summary>Mulai sesi produksi bersama pada Line dengan snapshot master + daftar WO.</summary>
     [HttpPost("start")]
     public IActionResult Start([FromBody] StartProductionInput input)
     {
-        var caller = RequireCaller(FloorPermissions);
-        return Ok(_production.Start(caller.AccountId, caller.FullName, input));
+        var caller = RequireCaller(ManagePermissions);
+        return Ok(_production.Start(caller, input));
     }
 
-    /// <summary>Ganti WO aktif; versi konteks naik sehingga layar berkonteks lama ditolak.</summary>
+    /// <summary>Ganti WO aktif pada Line; versi konteks naik sehingga layar berkonteks lama ditolak.</summary>
     [HttpPut("active-work-order")]
     public IActionResult SetActiveWorkOrder([FromBody] ActiveWorkOrderRequest request)
     {
-        var caller = RequireCaller(FloorPermissions);
-        return Ok(_production.SetActiveWorkOrder(caller.AccountId, request.Number ?? string.Empty));
+        var caller = RequireCaller(ManagePermissions);
+        return Ok(_production.SetActiveWorkOrder(caller, request.Number ?? string.Empty, request.LineId));
     }
 
-    /// <summary>Tambah WO baru ke sesi produksi yang sedang berjalan.</summary>
+    /// <summary>Tambah WO baru ke sesi produksi Line yang sedang berjalan.</summary>
     [HttpPost("work-orders")]
-    public IActionResult AddWorkOrder([FromBody] WorkOrderInput input)
+    public IActionResult AddWorkOrder([FromBody] WorkOrderInput input, [FromQuery] string? lineId = null)
     {
-        var caller = RequireCaller(FloorPermissions);
-        return Ok(_production.AddWorkOrder(caller.AccountId, input));
+        var caller = RequireCaller(ManagePermissions);
+        return Ok(_production.AddWorkOrder(caller, input, lineId));
     }
 
-    /// <summary>Akhiri sesi produksi aktif.</summary>
+    /// <summary>Akhiri sesi produksi aktif pada Line.</summary>
     [HttpDelete("end")]
-    public IActionResult End()
+    public IActionResult End([FromQuery] string? lineId = null)
     {
-        var caller = RequireCaller(FloorPermissions);
-        _production.End(caller.AccountId);
+        var caller = RequireCaller(ManagePermissions);
+        _production.End(caller, lineId);
         return Ok(new { ok = true });
     }
 }

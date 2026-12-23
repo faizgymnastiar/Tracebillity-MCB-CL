@@ -18,7 +18,19 @@ export const PERMISSIONS = {
 } as const;
 
 /** Hak operasi backend yang dianggap "boleh menulis" di layar traceability. */
-const WRITE_HAK = ['scan.unit', 'scan.inner', 'scan.outer', 'ng.record'];
+const WRITE_HAK = [
+  'production.manage',
+  'station.all',
+  'repair.record',
+  'ng.record',
+  'scan.unit',
+  'scan.inner',
+  'scan.outer',
+];
+
+function hasWritePermission(permissions: string[]): boolean {
+  return permissions.some((item) => WRITE_HAK.includes(item) || item.startsWith('station:'));
+}
 /** Hak generate/cetak label internal (Fase 2) — terpisah dari hak scan. */
 const LABEL_HAK = ['print.manage'];
 const HISTORY_HAK = ['history.read'];
@@ -171,7 +183,7 @@ async function fetchAuthMe(token: string): Promise<{ offline: boolean; dto: Auth
 
 function mapProfile(dto: AuthProfileDto): AuthProfile {
   const permissions: string[] = [PERMISSIONS.view, ...dto.permissions];
-  if (dto.permissions.some((item) => WRITE_HAK.includes(item))) permissions.push(PERMISSIONS.write);
+  if (hasWritePermission(dto.permissions)) permissions.push(PERMISSIONS.write);
   if (dto.permissions.includes('scan.inner') || dto.permissions.includes('scan.outer')) permissions.push(PERMISSIONS.packing);
   if (dto.permissions.some((item) => LABEL_HAK.includes(item))) permissions.push(PERMISSIONS.label);
   if (dto.permissions.some((item) => HISTORY_HAK.includes(item))) permissions.push(PERMISSIONS.history);

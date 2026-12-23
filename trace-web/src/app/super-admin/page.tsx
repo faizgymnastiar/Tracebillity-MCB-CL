@@ -28,6 +28,7 @@ export default async function SuperAdminPage() {
       subtitle={config.subtitle}
       logoDataUrl={config.logoDataUrl}
       health={health}
+      stations={config.ngStations}
     >
       {online ? (
         admin

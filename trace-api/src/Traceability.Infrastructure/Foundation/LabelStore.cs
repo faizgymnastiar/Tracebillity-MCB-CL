@@ -507,7 +507,7 @@ public sealed class LabelStore
     // -----------------------------------------------------------------------
 
     private static string CanonicalNamespace(string? ns) =>
-        StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Ng;
+        StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Internal;
 
     private static long AllocateBlock(DbConnection connection, string canonical, int quantity, string nowUtc)
     {

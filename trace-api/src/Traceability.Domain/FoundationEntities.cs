@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Traceability.Domain;
 
 /// <summary>Status umum master/akun. Penonaktifan hanya memengaruhi pilihan baru.</summary>
@@ -18,6 +20,10 @@ public static class EntityStatus
 /// </summary>
 public static class PermissionCatalog
 {
+    public const string ProductionManage = "production.manage";
+    public const string StationAll = "station.all";
+    public const string StationPrefix = "station:";
+    public const string RepairRecord = "repair.record";
     public const string ScanUnit = "scan.unit";
     public const string ScanInner = "scan.inner";
     public const string ScanOuter = "scan.outer";
@@ -27,42 +33,82 @@ public static class PermissionCatalog
     public const string AdminMaster = "admin.master";
     public const string AdminAccounts = "admin.accounts";
 
+    private static readonly Regex StationPermissionPattern =
+        new(@"^station:([A-Za-z0-9_-]{2,24})$", RegexOptions.Compiled);
+
+    public static readonly string[] SelectableBase =
+    {
+        ProductionManage, StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        PrintManage, HistoryRead, AdminMaster, AdminAccounts,
+    };
+
     public static readonly string[] All =
     {
-        ScanUnit, ScanInner, ScanOuter, NgRecord, PrintManage, HistoryRead, AdminMaster, AdminAccounts,
+        ProductionManage, StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        NgRecord, PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
 
     public static readonly Dictionary<string, string> Labels = new(StringComparer.Ordinal)
     {
-        [ScanUnit] = "Scan Unit (OK akhir)",
-        [ScanInner] = "Scan Inner Box",
-        [ScanOuter] = "Scan Outer Box",
-        [NgRecord] = "Pencatatan NG & Rework",
-        [PrintManage] = "Generate & Cetak Label",
+        [ProductionManage] = "Kelola Sesi Produksi & WO Line",
+        [StationAll] = "Scan Semua Station Inspeksi",
+        [RepairRecord] = "Operator Repair Unit NG",
+        [NgRecord] = "Operator Repair Unit NG (Legacy)",
+        [ScanUnit] = "Pairing ID Internal & Serial Number PLN",
+        [ScanInner] = "Scan Packing Inner Box",
+        [ScanOuter] = "Scan Packing Outer Box",
+        [PrintManage] = "Generate & Cetak ID (Internal / Box)",
         [HistoryRead] = "Baca Riwayat & Laporan",
         [AdminMaster] = "Kelola Master Produksi",
         [AdminAccounts] = "Kelola Akun & Izin",
     };
 
-    /// <summary>Hak produksi inti: scan unit, inner, outer, dan NG/rework.</summary>
-    public static readonly string[] CoreScan = { ScanUnit, ScanInner, ScanOuter, NgRecord };
+    /// <summary>Hak produksi inti: station, repair, pairing SN, inner, dan outer.</summary>
+    public static readonly string[] CoreScan =
+    {
+        StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+    };
 
     /// <summary>Hak bawaan untuk akun admin yang diprovisioning.</summary>
     public static readonly string[] AdminDefaults =
     {
-        ScanUnit, ScanInner, ScanOuter, NgRecord, PrintManage, HistoryRead, AdminMaster, AdminAccounts,
+        ProductionManage, StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
 
-    public static bool IsKnown(string? permission)
+    public static string StationPermission(string stageCode) =>
+        $"{StationPrefix}{stageCode.Trim().ToUpperInvariant()}";
+
+    public static bool TryParseStationPermission(string? value, out string stageCode)
     {
-        return permission is not null && All.Contains(permission, StringComparer.Ordinal);
+        stageCode = string.Empty;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var match = StationPermissionPattern.Match(value.Trim());
+        if (!match.Success) return false;
+        stageCode = match.Groups[1].Value.ToUpperInvariant();
+        return true;
     }
+
+    public static string? NormalizeOne(string? permission)
+    {
+        var trimmed = (permission ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return null;
+        if (TryParseStationPermission(trimmed, out var stageCode))
+        {
+            return StationPermission(stageCode);
+        }
+
+        return All.Contains(trimmed, StringComparer.Ordinal) ? trimmed : null;
+    }
+
+    public static bool IsKnown(string? permission) => NormalizeOne(permission) is not null;
 
     public static List<string> NormalizeMany(IEnumerable<string>? values)
     {
         return (values ?? Enumerable.Empty<string>())
-            .Select(item => item.Trim())
-            .Where(IsKnown)
+            .Select(NormalizeOne)
+            .Where(item => item is not null)
+            .Select(item => item!)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(item => item, StringComparer.Ordinal)
             .ToList();
@@ -77,6 +123,7 @@ public sealed class AccountRecord
     public string PasswordHash { get; set; } = string.Empty;
     public string Status { get; set; } = EntityStatus.Active;
     public bool MustChangePassword { get; set; }
+    public string? AssignedLineId { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string UpdatedAtUtc { get; set; } = string.Empty;
     public List<string> Permissions { get; set; } = new();
@@ -88,6 +135,7 @@ public sealed class AuthSessionRecord
     public string Id { get; set; } = string.Empty;
     public string AccountId { get; set; } = string.Empty;
     public string TokenHash { get; set; } = string.Empty;
+    public string? SelectedLineId { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string ExpiresAtUtc { get; set; } = string.Empty;
     public string LastSeenAtUtc { get; set; } = string.Empty;

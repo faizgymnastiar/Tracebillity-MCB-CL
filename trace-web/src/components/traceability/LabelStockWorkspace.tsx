@@ -66,23 +66,23 @@ interface NamespaceMeta {
   regexHint: string;
 }
 
-const NAMESPACE_ORDER: LabelNamespace[] = ['NG', 'INNER', 'OUTER'];
+const NAMESPACE_ORDER: LabelNamespace[] = ['INT', 'INNER', 'OUTER'];
 
 const NAMESPACE_META: Record<LabelNamespace, NamespaceMeta> = {
-  NG: {
-    key: 'NG',
-    label: 'Label NG',
-    shortLabel: 'NG',
-    eyebrow: 'TRACEABILITY • STOK LABEL QR NG',
-    subtitle: 'Stiker QR internal unit karantina NG (sinkron Scan NG & OK Akhir)',
-    sampleId: 'NG-000001',
-    samplePayload: 'NG:000001',
-    sampleBatch: 'LB-000001',
-    boundColumnLabel: 'Terikat serial',
+  INT: {
+    key: 'INT',
+    label: 'ID Internal',
+    shortLabel: 'Internal',
+    eyebrow: 'TRACEABILITY • STOK ID INTERNAL UNIT',
+    subtitle: 'Stiker QR ID Internal unit (dipakai dari station pertama hingga Pairing ID & SN)',
+    sampleId: 'INT-000001',
+    samplePayload: 'INT:000001',
+    sampleBatch: 'LB-INT-000001',
+    boundColumnLabel: 'Terikat serial PLN',
     boundKpiLabel: 'Terikat unit',
-    boundKpiMeta: 'Dipakai pada Scan NG / Rework',
-    notePlaceholder: 'mis. stok awal lini NG, maks. 200 karakter',
-    regexHint: '^NG:\\d{6,}$',
+    boundKpiMeta: 'Dipakai pada Station / Pairing',
+    notePlaceholder: 'mis. stok awal ID Internal, maks. 200 karakter',
+    regexHint: '^INT:\\d{6,}$',
   },
   INNER: {
     key: 'INNER',
@@ -179,7 +179,7 @@ function countChip(label: string, count: number): string {
  */
 export function LabelStockWorkspace({
   initialSummary,
-  initialNamespace = 'NG',
+  initialNamespace = 'INT',
   canManage,
   title = 'Generate ID',
 }: LabelStockWorkspaceProps) {
@@ -361,7 +361,7 @@ export function LabelStockWorkspace({
         body: JSON.stringify({
           namespace: activeNs,
           quantity: Number.parseInt(quantity, 10),
-          ...(activeNs === 'NG' ? {} : { pole }),
+          ...(activeNs === 'INT' ? {} : { pole }),
           note,
           idempotencyKey,
         }),
@@ -909,12 +909,12 @@ export function LabelStockWorkspace({
               <p className="helper" style={{ marginTop: 0 }}>
                 Sequence <b>{activeNs}</b> terpisah dari kategori lain (contoh ID: <code className="mono">{nsMeta.sampleId}</code>,
                 payload QR: <code className="mono">{nsMeta.samplePayload}</code>, batch: <code className="mono">{nsMeta.sampleBatch}</code>).
-                {activeNs !== 'NG'
+                {activeNs !== 'INT'
                   ? ` Setiap ID ${activeNs} yang dipindai di halaman Packing ${nsMeta.shortLabel} otomatis berubah dari AVAILABLE menjadi BOUND.`
-                  : ' Setiap ID NG yang dipindai di halaman Scan NG otomatis berubah dari AVAILABLE menjadi BOUND.'}
+                  : ' Setiap ID Internal yang dipindai di station pertama otomatis berubah dari AVAILABLE menjadi BOUND.'}
               </p>
               <form onSubmit={submitGenerate} className="form-grid">
-                {activeNs !== 'NG' ? (
+                {activeNs !== 'INT' ? (
                   <label style={{ gridColumn: '1 / -1' }}>
                     Jenis QR (pole)
                     <select

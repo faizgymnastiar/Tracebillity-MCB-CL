@@ -54,10 +54,36 @@ public sealed class CallerPrincipal
     public string Email { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public bool MustChangePassword { get; set; }
+    public string SessionId { get; set; } = string.Empty;
+    public string? AssignedLineId { get; set; }
+    public string? SelectedLineId { get; set; }
     public List<string> Permissions { get; set; } = new();
     public ProductionContextDto? Production { get; set; }
 
     public bool Has(string permission) => Permissions.Contains(permission, StringComparer.Ordinal);
+
+    public bool CanManageProduction() =>
+        Has(PermissionCatalog.ProductionManage)
+        || Has(PermissionCatalog.AdminMaster)
+        || Has(PermissionCatalog.AdminAccounts);
+
+    public bool CanRecordRepair() =>
+        Has(PermissionCatalog.RepairRecord) || Has(PermissionCatalog.NgRecord);
+
+    public bool CanOperateStation(string stageCode) =>
+        Has(PermissionCatalog.StationAll) || Has(PermissionCatalog.StationPermission(stageCode));
+
+    public bool HasAnyStationPermission() =>
+        Has(PermissionCatalog.StationAll)
+        || Permissions.Any(item => PermissionCatalog.TryParseStationPermission(item, out _));
+
+    public bool HasAnyFloorPermission() =>
+        CanManageProduction()
+        || HasAnyStationPermission()
+        || CanRecordRepair()
+        || Has(PermissionCatalog.ScanUnit)
+        || Has(PermissionCatalog.ScanInner)
+        || Has(PermissionCatalog.ScanOuter);
 
     public void Require(params string[] anyOf)
     {
@@ -73,6 +99,7 @@ public sealed class AuthProfileDto
     public string FullName { get; set; } = string.Empty;
     public string Status { get; set; } = EntityStatus.Active;
     public bool MustChangePassword { get; set; }
+    public string? AssignedLineId { get; set; }
     public List<string> Permissions { get; set; } = new();
     public ProductionContextDto? Production { get; set; }
 }
@@ -92,6 +119,7 @@ public sealed class AccountDto
     public string FullName { get; set; } = string.Empty;
     public string Status { get; set; } = EntityStatus.Active;
     public bool MustChangePassword { get; set; }
+    public string? AssignedLineId { get; set; }
     public List<string> Permissions { get; set; } = new();
     public string CreatedAtUtc { get; set; } = string.Empty;
 }
@@ -101,6 +129,7 @@ public sealed class CreateAccountInput
     public string Email { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
+    public string? AssignedLineId { get; set; }
     public List<string> Permissions { get; set; } = new();
 }
 
@@ -109,6 +138,7 @@ public sealed class UpdateAccountInput
     public string Id { get; set; } = string.Empty;
     public string? FullName { get; set; }
     public string? Status { get; set; }
+    public string? AssignedLineId { get; set; }
     public List<string>? Permissions { get; set; }
     /// <summary>Reset password oleh admin; memicu wajib ganti password saat login berikutnya.</summary>
     public string? NewPassword { get; set; }
@@ -226,6 +256,7 @@ public sealed class ProductionContextDto
     public string OperatorName { get; set; } = string.Empty;
     public string ShiftCode { get; set; } = string.Empty;
     public string ShiftName { get; set; } = string.Empty;
+    public string LineId { get; set; } = string.Empty;
     public string LineCode { get; set; } = string.Empty;
     public string LineName { get; set; } = string.Empty;
     public string SkuCode { get; set; } = string.Empty;
@@ -271,11 +302,22 @@ public sealed class StartProductionInput
     public string? ActiveWorkOrderNumber { get; set; }
 }
 
+public sealed class ProductionOverviewDto
+{
+    public bool Active { get; set; }
+    public bool CanManage { get; set; }
+    public string? LockedLineId { get; set; }
+    public ProductionContextDto? Production { get; set; }
+    public List<ProductionContextDto> ActiveSessions { get; set; } = new();
+}
+
 public interface IProductionSessionService
 {
-    ProductionContextDto? GetCurrent(string accountId);
-    ProductionContextDto Start(string accountId, string operatorName, StartProductionInput input);
-    ProductionContextDto SetActiveWorkOrder(string accountId, string workOrderNumber);
-    ProductionContextDto AddWorkOrder(string accountId, WorkOrderInput input);
-    void End(string accountId);
+    ProductionContextDto? GetCurrent(string accountId, string? preferredLineId = null, bool strictLine = false);
+    ProductionOverviewDto GetOverview(CallerPrincipal caller);
+    ProductionContextDto SelectLine(CallerPrincipal caller, string lineId);
+    ProductionContextDto Start(CallerPrincipal caller, StartProductionInput input);
+    ProductionContextDto SetActiveWorkOrder(CallerPrincipal caller, string workOrderNumber, string? lineId = null);
+    ProductionContextDto AddWorkOrder(CallerPrincipal caller, WorkOrderInput input, string? lineId = null);
+    void End(CallerPrincipal caller, string? lineId = null);
 }

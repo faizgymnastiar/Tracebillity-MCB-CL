@@ -44,6 +44,7 @@ public sealed class AuthController : BaseApiController
             FullName = caller.FullName,
             Status = EntityStatus.Active,
             MustChangePassword = caller.MustChangePassword,
+            AssignedLineId = caller.AssignedLineId,
             Permissions = caller.Permissions,
             Production = caller.Production,
         });

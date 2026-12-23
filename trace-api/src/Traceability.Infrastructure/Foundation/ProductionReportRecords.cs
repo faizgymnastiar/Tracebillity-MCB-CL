@@ -14,7 +14,7 @@ internal static class ProductionReportRecords
         return Sql.ReadList(connection, """
             WITH scans AS (
                 SELECT o.id, o.unit_id, o.occurred_at_utc AS at,
-                    CASE o.mode WHEN 'REWORK_PAIR' THEN 'REWORK' ELSE 'OK' END AS category,
+                    CASE WHEN o.mode IN ('REWORK_PAIR', 'REPAIR_PAIR') THEN 'REWORK' ELSE 'OK' END AS category,
                     '' AS station, o.sku_code, o.wo_target_number AS wo, o.client,
                     o.line_code, o.shift_code, o.actor_name, '' AS note
                 FROM unit_ok_scans o
@@ -45,7 +45,7 @@ internal static class ProductionReportRecords
             {
                 Id = row.GetString(0), IsoDate = Wib.IsoDate(at), DayName = Wib.DayName(at),
                 Waktu = Wib.FullTimestamp(at), Category = category, Sn = row.GetString(3),
-                Status = category switch { "NG" => "NG", "REWORK" => "OK setelah rework", _ => "OK" },
+                Status = category switch { "NG" => "NG", "REWORK" => "OK setelah repair", _ => "OK" },
                 Station = row.GetString(4), Sku = row.GetString(5), Wo = row.GetString(6),
                 Destination = row.GetString(7), Line = row.GetString(8), Shift = row.GetString(9),
                 Operator = row.GetString(10), Keterangan = row.GetString(11),

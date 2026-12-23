@@ -29,11 +29,10 @@ public sealed class NgController : BaseApiController
     // -----------------------------------------------------------------------
 
     [HttpGet("summary")]
-    public IActionResult Summary()
+    public IActionResult Summary([FromQuery] string? stationCode = null)
     {
-        var caller = RequireCaller(PermissionCatalog.NgRecord, PermissionCatalog.ScanUnit,
-            PermissionCatalog.HistoryRead);
-        return Ok(_service.GetSummary(caller));
+        var caller = RequireFloorOrHistory();
+        return Ok(_service.GetSummary(caller, stationCode));
     }
 
     public sealed record ScanPreviewInput(string? Value);
@@ -41,8 +40,14 @@ public sealed class NgController : BaseApiController
     [HttpPost("scan-preview")]
     public IActionResult ScanPreview(ScanPreviewInput input)
     {
-        RequireCaller(PermissionCatalog.ScanUnit, PermissionCatalog.ScanInner, PermissionCatalog.ScanOuter,
-            PermissionCatalog.NgRecord, PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
+        var caller = RequireLoggedIn();
+        if (!caller.HasAnyFloorPermission()
+            && !caller.Has(PermissionCatalog.PrintManage)
+            && !caller.Has(PermissionCatalog.HistoryRead))
+        {
+            throw FoundationErrors.Forbidden(PermissionCatalog.ScanUnit);
+        }
+
         var value = input.Value?.Trim();
         if (string.IsNullOrEmpty(value) || value.Length > 500)
             return BadRequest(new { error = "Kode pratinjau harus berisi 1–500 karakter." });
@@ -56,8 +61,7 @@ public sealed class NgController : BaseApiController
     [HttpGet("stations")]
     public IActionResult Stations()
     {
-        var caller = RequireCaller(PermissionCatalog.NgRecord, PermissionCatalog.ScanUnit,
-            PermissionCatalog.HistoryRead);
+        var caller = RequireFloorOrHistory();
         return Ok(_service.ListStations(caller));
     }
 
@@ -68,7 +72,7 @@ public sealed class NgController : BaseApiController
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25)
     {
-        RequireCaller(PermissionCatalog.ScanUnit, PermissionCatalog.NgRecord, PermissionCatalog.HistoryRead);
+        RequireFloorOrHistory();
         return Ok(_service.ListUnits(new NgUnitQuery
         {
             Search = search,
@@ -78,11 +82,11 @@ public sealed class NgController : BaseApiController
         }));
     }
 
-    /// <summary>Riwayat lengkap unit: kejadian NG berurutan, rework per percobaan, hasil OK.</summary>
+    /// <summary>Riwayat lengkap unit: scan station, kejadian NG, repair, dan pairing SN.</summary>
     [HttpGet("units/{unitRef}")]
     public IActionResult Unit(string unitRef)
     {
-        RequireCaller(PermissionCatalog.ScanUnit, PermissionCatalog.NgRecord, PermissionCatalog.HistoryRead);
+        RequireFloorOrHistory();
         return Ok(_service.GetUnit(unitRef.Trim()));
     }
 
@@ -90,30 +94,53 @@ public sealed class NgController : BaseApiController
     // Tindakan
     // -----------------------------------------------------------------------
 
-    /// <summary>Catat NG pertama (ikat label) atau NG ulang setelah rework selesai.</summary>
+    /// <summary>Catat OK pada satu station inspeksi (mengikat ID Internal di station pertama).</summary>
+    [HttpPost("records/station-ok")]
+    public IActionResult RecordStationOk([FromBody] RecordStationOkInput input)
+    {
+        var caller = RequireLoggedIn();
+        AssertContextVersionCurrent(caller);
+        return Ok(_service.RecordStationOk(caller, input));
+    }
+
+    /// <summary>Catat NG pada satu station inspeksi.</summary>
     [HttpPost("records/ng")]
     public IActionResult RecordNg([FromBody] RecordNgInput input)
     {
-        var caller = RequireCaller(PermissionCatalog.NgRecord);
+        var caller = RequireLoggedIn();
         AssertContextVersionCurrent(caller);
         return Ok(_service.RecordNg(caller, input));
     }
 
-    /// <summary>Catat rework selesai: tambah satu percobaan, unit kembali ke Uji ulang.</summary>
-    [HttpPost("records/rework")]
-    public IActionResult RecordRework([FromBody] RecordReworkInput input)
+    /// <summary>Catat repair selesai: tambah satu percobaan, unit kembali ke station gagal terakhir.</summary>
+    [HttpPost("records/repair")]
+    public IActionResult RecordRepair([FromBody] RecordReworkInput input)
     {
-        var caller = RequireCaller(PermissionCatalog.NgRecord);
+        var caller = RequireLoggedIn();
         AssertContextVersionCurrent(caller);
         return Ok(_service.RecordRework(caller, input));
     }
 
-    /// <summary>OK akhir mode serial saja atau pasangan label + serial hasil rework.</summary>
+    /// <summary>Alias lama untuk repair selesai.</summary>
+    [HttpPost("records/rework")]
+    public IActionResult RecordRework([FromBody] RecordReworkInput input) => RecordRepair(input);
+
+    /// <summary>Pairing ID Internal + Serial Number PLN pada tahap akhir.</summary>
     [HttpPost("records/ok")]
     public IActionResult RecordOk([FromBody] OkScanInput input)
     {
         var caller = RequireCaller(PermissionCatalog.ScanUnit);
         AssertContextVersionCurrent(caller);
         return Ok(_service.RecordOk(caller, input));
+    }
+
+    private CallerPrincipal RequireFloorOrHistory()
+    {
+        var caller = RequireLoggedIn();
+        if (!caller.HasAnyFloorPermission() && !caller.Has(PermissionCatalog.HistoryRead))
+        {
+            throw FoundationErrors.Forbidden(PermissionCatalog.ScanUnit);
+        }
+        return caller;
     }
 }

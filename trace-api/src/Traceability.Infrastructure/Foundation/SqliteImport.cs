@@ -81,6 +81,7 @@ public static class SqliteImport
                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM ng_labels WHERE namespace = 'NG')) WHERE name = 'NG';
             INSERT INTO label_sequences (name, next_value, updated_at_utc)
             VALUES
+                ('INT', COALESCE((SELECT MAX(seq) + 1 FROM ng_labels WHERE namespace = 'INT'), 1), CAST(CURRENT_TIMESTAMP AS TEXT)),
                 ('INNER', COALESCE((SELECT MAX(seq) + 1 FROM ng_labels WHERE namespace = 'INNER'), 1), CAST(CURRENT_TIMESTAMP AS TEXT)),
                 ('OUTER', COALESCE((SELECT MAX(seq) + 1 FROM ng_labels WHERE namespace = 'OUTER'), 1), CAST(CURRENT_TIMESTAMP AS TEXT))
             ON CONFLICT (name) DO NOTHING;

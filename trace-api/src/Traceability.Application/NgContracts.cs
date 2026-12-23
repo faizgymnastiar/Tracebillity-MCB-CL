@@ -43,6 +43,7 @@ public sealed class NgUnitDto
     public string FamilyCode { get; set; } = string.Empty;
     public string SkuCode { get; set; } = string.Empty;
     public string StageCode { get; set; } = string.Empty;
+    public string? NextStageCode { get; set; }
     public string? OriginWorkOrderNumber { get; set; }
     public string? TargetWorkOrderNumber { get; set; }
     public string FirstNgAtUtc { get; set; } = string.Empty;
@@ -97,10 +98,42 @@ public sealed class OkScanDto
     public string OccurredAtUtc { get; set; } = string.Empty;
 }
 
+/// <summary>Catatan scan OK pada satu station inspeksi.</summary>
+public sealed class StationScanDto
+{
+    public string Id { get; set; } = string.Empty;
+    public int Seq { get; set; }
+    public string LabelId { get; set; } = string.Empty;
+    public string StageId { get; set; } = string.Empty;
+    public string StageCode { get; set; } = string.Empty;
+    public string StageName { get; set; } = string.Empty;
+    public int StageSeq { get; set; }
+    public int AttemptNo { get; set; }
+    public string? WorkOrderNumber { get; set; }
+    public string ActorName { get; set; } = string.Empty;
+    public string ShiftCode { get; set; } = string.Empty;
+    public string LineCode { get; set; } = string.Empty;
+    public string Note { get; set; } = string.Empty;
+    public string OccurredAtUtc { get; set; } = string.Empty;
+}
+
+/// <summary>Ringkasan aktivitas terbaru pada satu station.</summary>
+public sealed class RecentStationScanDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string LabelPayload { get; set; } = string.Empty;
+    public string Result { get; set; } = "OK";
+    public string StageCode { get; set; } = string.Empty;
+    public string DefectName { get; set; } = string.Empty;
+    public string ActorName { get; set; } = string.Empty;
+    public string OccurredAtUtc { get; set; } = string.Empty;
+}
+
 /// <summary>Riwayat lengkap satu unit — bukti histori serial setelah linking.</summary>
 public sealed class NgUnitDetailDto
 {
     public NgUnitDto Unit { get; set; } = new();
+    public List<StationScanDto> StationScans { get; set; } = new();
     public List<NgEventDto> NgEvents { get; set; } = new();
     public List<ReworkEventDto> ReworkEvents { get; set; } = new();
     public OkScanDto? OkScan { get; set; }
@@ -108,6 +141,11 @@ public sealed class NgUnitDetailDto
 
 public sealed class NgWorkspaceCountsDto
 {
+    public int InProgress { get; set; }
+    public int ReadyPairing { get; set; }
+    public int StationWaiting { get; set; }
+    public int StationOkToday { get; set; }
+    public int StationNgToday { get; set; }
     public int Quarantine { get; set; }
     public int Retest { get; set; }
     public int QcHold { get; set; }
@@ -123,13 +161,37 @@ public sealed class NgWorkspaceSummaryDto
     public int MaxAttempts { get; set; }
     /// <summary>Hak backend pelaku, agar layar hanya membuka tab yang diizinkan.</summary>
     public List<string> Permissions { get; set; } = new();
+    public List<NgUnitDto> ReadyPairing { get; set; } = new();
+    public List<NgUnitDto> StationWaiting { get; set; } = new();
+    public List<RecentStationScanDto> RecentStationScans { get; set; } = new();
     public List<NgUnitDto> Quarantine { get; set; } = new();
     public List<NgUnitDto> Retest { get; set; } = new();
     public List<NgUnitDto> QcHold { get; set; } = new();
+    public string? NextAvailableInternalLabel { get; set; }
     public string? NextAvailableNgLabel { get; set; }
     public string? NextExpectedOkSerial { get; set; }
     public int ActiveWoOkCount { get; set; }
     public int ActiveWoTargetQty { get; set; }
+}
+
+public sealed class RecordStationOkInput
+{
+    public string Label { get; set; } = string.Empty;
+    public string StationCode { get; set; } = string.Empty;
+    public string Note { get; set; } = string.Empty;
+    public string IdempotencyKey { get; set; } = string.Empty;
+}
+
+public sealed class RecordStationOkResultDto
+{
+    public NgUnitDto Unit { get; set; } = new();
+    public StationScanDto StationScan { get; set; } = new();
+    public string LabelPayload { get; set; } = string.Empty;
+    public string? NextStageCode { get; set; }
+    public string? NextStageName { get; set; }
+    public bool ReadyForPairing { get; set; }
+    public bool Reused { get; set; }
+    public string Message { get; set; } = string.Empty;
 }
 
 public sealed class RecordNgInput
@@ -203,18 +265,21 @@ public sealed class NgUnitQuery
 
 public interface INgWorkflowService
 {
-    NgWorkspaceSummaryDto GetSummary(CallerPrincipal caller);
+    NgWorkspaceSummaryDto GetSummary(CallerPrincipal caller, string? stationCode = null);
 
     /// <summary>Pos & defect aktif untuk keluarga SKU pelaku (dropdown server-side).</summary>
     IReadOnlyList<NgStationDto> ListStations(CallerPrincipal caller);
 
-    /// <summary>NG pertama mengikat label stok ke unit; NG ulang wajib setelah rework selesai.</summary>
+    /// <summary>Scan OK pada satu station inspeksi (mengikat ID Internal di station pertama).</summary>
+    RecordStationOkResultDto RecordStationOk(CallerPrincipal caller, RecordStationOkInput input);
+
+    /// <summary>NG pertama mengikat label stok ke unit; NG ulang wajib setelah repair selesai.</summary>
     RecordNgResultDto RecordNg(CallerPrincipal caller, RecordNgInput input);
 
-    /// <summary>Perbaikan selesai: tambah satu percobaan dan kembalikan unit ke Uji ulang.</summary>
+    /// <summary>Repair selesai: tambah satu percobaan dan kembalikan unit ke Uji ulang.</summary>
     RecordReworkResultDto RecordRework(CallerPrincipal caller, RecordReworkInput input);
 
-    /// <summary>OK akhir: mode serial saja atau pasangan label + serial hasil rework.</summary>
+    /// <summary>Pairing ID Internal + Serial Number PLN di tahap akhir sebelum Packing Inner.</summary>
     OkScanResultDto RecordOk(CallerPrincipal caller, OkScanInput input);
 
     PagedResult<NgUnitDto> ListUnits(NgUnitQuery query);

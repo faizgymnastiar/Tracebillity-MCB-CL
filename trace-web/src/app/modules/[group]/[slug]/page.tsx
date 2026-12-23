@@ -32,6 +32,9 @@ interface ModulePageProps {
 }
 
 const VALID_SLUGS = [
+  'station',
+  'repair',
+  'pairing-sn',
   'scan-ng',
   'rework',
   'ok-akhir',
@@ -45,10 +48,9 @@ const VALID_SLUGS = [
   'packing',
 ];
 
-const NG_VIEW_BY_SLUG: Record<'scan-ng' | 'rework' | 'ok-akhir', NgWorkspaceView> = {
-  'scan-ng': 'ng',
-  rework: 'rework',
-  'ok-akhir': 'ok',
+const NG_VIEW_BY_SLUG: Record<'repair' | 'pairing-sn', NgWorkspaceView> = {
+  repair: 'repair',
+  'pairing-sn': 'pairing',
 };
 
 function firstValue(value: string | string[] | undefined): string {
@@ -63,7 +65,7 @@ function parseMode(value: string): ScanMode {
 
 function parseNamespace(value: string): LabelNamespace {
   const normalized = value.trim().toUpperCase();
-  return normalized === 'INNER' || normalized === 'OUTER' ? normalized : 'NG';
+  return normalized === 'INNER' || normalized === 'OUTER' ? normalized : 'INT';
 }
 
 export default async function ModulePage({ params, searchParams }: ModulePageProps) {
@@ -73,7 +75,8 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
   if (group !== 'traceability') notFound();
   if (!VALID_SLUGS.includes(slug)) notFound();
 
-  if (slug === 'quarantine') redirect('/modules/traceability/scan-ng');
+  if (slug === 'quarantine' || slug === 'rework') redirect('/modules/traceability/repair');
+  if (slug === 'ok-akhir') redirect('/modules/traceability/pairing-sn');
 
   const [session, config, health, context] = await Promise.all([
     getTraceSession(),
@@ -84,7 +87,16 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
   const { profile, remote } = session;
   if (!profile.authenticated || remote?.mustChangePassword) redirect('/login');
 
-  if (slug === 'scan' && remote) redirect('/modules/traceability/ok-akhir');
+  if (slug === 'scan' && remote) redirect('/modules/traceability/pairing-sn');
+
+  if (slug === 'scan-ng' || slug === 'station') {
+    const stations = config.ngStations.filter((st) => st.id.toUpperCase() !== 'ST-09');
+    const firstAllowed = stations.find(
+      (st) => profile.permissions.includes('station.all') || profile.permissions.includes(`station:${st.id.toUpperCase()}`),
+    );
+    if (firstAllowed) redirect(`/modules/traceability/station/${encodeURIComponent(firstAllowed.id.toUpperCase())}`);
+    redirect('/');
+  }
 
   const shell = (children: ReactNode) => (
     <AppShell
@@ -93,6 +105,7 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
       subtitle={config.subtitle}
       logoDataUrl={config.logoDataUrl}
       health={health}
+      stations={config.ngStations}
     >
       {children}
     </AppShell>
@@ -115,20 +128,27 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     const kind = slug === 'packing-inner' ? 'inner' : 'outer';
     if (!profile.permissions.includes(`scan.${kind}`)) redirect('/');
     if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
+    const capacity =
+      kind === 'inner'
+        ? (session.production?.innerCapacity || config.innerCap)
+        : (session.production?.outerCapacity || config.outerCap);
     return shell(
       <PackingWorkspace
         production={session.production}
         kind={kind}
-        configuredCapacity={kind === 'inner' ? config.innerCap : config.outerCap}
+        configuredCapacity={capacity}
         title={getNavLabelBySlug(slug, kind === 'inner' ? 'Packing Inner' : 'Packing Outer')}
       />,
     );
   }
 
-  // Fase 3: layar Scan NG, Rework Selesai, dan OK Akhir sebagai menu mandiri.
-  if (slug === 'scan-ng' || slug === 'rework' || slug === 'ok-akhir') {
-    const permission = slug === 'ok-akhir' ? 'scan.unit' : 'ng.record';
-    if (!profile.permissions.includes(permission)) redirect('/');
+  // Fase 3: layar Repair Unit dan Pairing ID & SN sebagai menu mandiri.
+  if (slug === 'repair' || slug === 'pairing-sn') {
+    const allowed =
+      slug === 'pairing-sn'
+        ? profile.permissions.includes('scan.unit')
+        : profile.permissions.includes('repair.record') || profile.permissions.includes('ng.record');
+    if (!allowed) redirect('/');
     if (!(await isTraceApiReachable())) return shell(<ApiOfflineNotice origin={TRACE_API_ORIGIN} />);
     const [summary, stations] = await Promise.all([
       getNgSummary(context),
@@ -137,7 +157,7 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     return shell(
       <NgReworkWorkspace
         view={NG_VIEW_BY_SLUG[slug]}
-        pageTitle={getNavLabelBySlug(slug, slug)}
+        pageTitle={getNavLabelBySlug(slug, slug === 'repair' ? 'Repair Unit' : 'Pairing ID & SN')}
         initialRef={firstValue(query.ref)}
         initialSummary={summary}
         initialStations={stations}

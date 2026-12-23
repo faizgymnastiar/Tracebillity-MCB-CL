@@ -6,35 +6,43 @@ namespace Traceability.Domain;
 /// </summary>
 public static class UnitStatus
 {
-    /// <summary>Unit NG menunggu perbaikan (pos/defect kejadian terakhir aktif).</summary>
+    /// <summary>Sedang berjalan antar station inspeksi.</summary>
+    public const string InProgress = "IN_PROGRESS";
+
+    /// <summary>Sudah lulus semua station inspeksi, menunggu Pairing ID Internal + SN PLN.</summary>
+    public const string ReadyPairing = "READY_PAIRING";
+
+    /// <summary>Unit NG menunggu perbaikan (Repair).</summary>
     public const string Quarantine = "NG_QUARANTINE";
 
-    /// <summary>Perbaikan selesai dicatat; unit kembali ke Assembly dan menunggu scan OK.</summary>
+    /// <summary>Repair selesai dicatat; unit kembali ke station gagal terakhir untuk uji ulang.</summary>
     public const string Retest = "REWORK_RETEST";
 
-    /// <summary>Lulus OK akhir; satu baris hasil OK tersimpan terpisah.</summary>
+    /// <summary>Lulus Pairing ID Internal + SN PLN; siap masuk Packing Inner.</summary>
     public const string OkFinal = "OK_FINAL";
 
     /// <summary>Percobaan habis (atau NG setelah percobaan terakhir); menunggu disposisi QC.</summary>
     public const string QcHold = "QC_HOLD";
 
-    public static readonly string[] All = { Quarantine, Retest, OkFinal, QcHold };
+    public static readonly string[] All = { InProgress, ReadyPairing, Quarantine, Retest, OkFinal, QcHold };
 
     public static bool IsKnown(string? value) => value is not null && All.Contains(value, StringComparer.Ordinal);
 
     /// <summary>Label status untuk layar & laporan.</summary>
     public static string Describe(string? value) => value switch
     {
-        Quarantine => "Karantina",
-        Retest => "Uji ulang",
-        OkFinal => "OK akhir",
+        InProgress => "Proses Station",
+        ReadyPairing => "Siap Pairing SN",
+        Quarantine => "Menunggu Repair",
+        Retest => "Uji Ulang (Pasca-Repair)",
+        OkFinal => "OK & Terpasang SN",
         QcHold => "Tahan QC",
         _ => "—",
     };
 
     /// <summary>Status yang masih memblokir masuk packing (Fase 4).</summary>
     public static bool BlocksPacking(string? value) =>
-        value is Quarantine or Retest or QcHold;
+        !string.Equals(value, OkFinal, StringComparison.Ordinal);
 }
 
 /// <summary>Disposisi yang disimpan pada setiap kejadian NG.</summary>
@@ -46,11 +54,13 @@ public static class NgDisposition
     public static bool IsKnown(string? value) => value is ReworkRequired or QcHold;
 }
 
-/// <summary>Mode scan OK akhir: serial saja atau pasangan label + serial hasil rework.</summary>
+/// <summary>Mode scan OK akhir: pairing ID Internal + SN PLN atau mode historis.</summary>
 public static class OkScanMode
 {
     public const string SerialOnly = "SERIAL_ONLY";
     public const string ReworkPair = "REWORK_PAIR";
+    public const string InternalPair = "INTERNAL_PAIR";
+    public const string RepairPair = "REPAIR_PAIR";
 }
 
 /// <summary>
@@ -88,6 +98,7 @@ public sealed class UnitRecord
     public string FamilyCode { get; set; } = string.Empty;
     public string SkuCode { get; set; } = string.Empty;
     public string StageCode { get; set; } = string.Empty;
+    public string? NextStageCode { get; set; }
     public string? OriginWorkOrderId { get; set; }
     public string? OriginWorkOrderNumber { get; set; }
     public string? OriginClient { get; set; }
@@ -178,4 +189,29 @@ public sealed class ScanRequestKeyRecord
     public string? UnitId { get; set; }
     public string? ResultRef { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;
+}
+
+/// <summary>Catatan scan OK pada satu station inspeksi (ST-01 .. ST-08).</summary>
+public sealed class StationScanRecord
+{
+    public string Id { get; set; } = string.Empty;
+    public string UnitId { get; set; } = string.Empty;
+    public int Seq { get; set; }
+    public string LabelId { get; set; } = string.Empty;
+    public string StageId { get; set; } = string.Empty;
+    public string StageCode { get; set; } = string.Empty;
+    public string StageName { get; set; } = string.Empty;
+    public int StageSeq { get; set; }
+    public int AttemptNo { get; set; }
+    public string? WorkOrderId { get; set; }
+    public string? WorkOrderNumber { get; set; }
+    public string ActorAccountId { get; set; } = string.Empty;
+    public string ActorName { get; set; } = string.Empty;
+    public string ShiftCode { get; set; } = string.Empty;
+    public string LineCode { get; set; } = string.Empty;
+    public string SkuCode { get; set; } = string.Empty;
+    public string FamilyCode { get; set; } = string.Empty;
+    public string SessionId { get; set; } = string.Empty;
+    public string Note { get; set; } = string.Empty;
+    public string OccurredAtUtc { get; set; } = string.Empty;
 }

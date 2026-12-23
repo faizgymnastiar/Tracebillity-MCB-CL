@@ -1,10 +1,10 @@
 'use client';
 
-import { matchingRole, ROLE_PRESETS } from '@/lib/roles';
+import { buildRolePresets, matchingRole } from '@/lib/roles';
 
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { AccountInfo, AuthSessionInfo, PermissionOption } from '@/types';
+import type { AccountInfo, AuthSessionInfo, MasterCatalog, MasterItem, PermissionOption } from '@/types';
 import { cn } from '@/lib/cn';
 import { formatDateDisplay } from '@/lib/formatters';
 import { Icon } from '@/components/ui/Icon';
@@ -16,6 +16,7 @@ interface DraftAccount {
   fullName: string;
   status: string;
   password: string;
+  assignedLineId: string;
   permissions: string[];
 }
 
@@ -25,6 +26,7 @@ const EMPTY_DRAFT: DraftAccount = {
   fullName: '',
   status: 'ACTIVE',
   password: '',
+  assignedLineId: '',
   permissions: [],
 };
 
@@ -44,6 +46,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
  */
 export function AccountsPanel() {
   const [permissions, setPermissions] = useState<PermissionOption[]>([]);
+  const [lines, setLines] = useState<MasterItem[]>([]);
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [sessions, setSessions] = useState<AuthSessionInfo[]>([]);
   const [draft, setDraft] = useState<DraftAccount>(EMPTY_DRAFT);
@@ -56,13 +59,18 @@ export function AccountsPanel() {
   const load = useCallback(async (): Promise<void> => {
     setError('');
     try {
-      const [permissionResponse, accountResponse, sessionResponse] = await Promise.all([
+      const [permissionResponse, accountResponse, sessionResponse, catalogResponse] = await Promise.all([
         fetch('/api/v1/accounts/permissions', { cache: 'no-store' }),
         fetch('/api/v1/accounts', { cache: 'no-store' }),
         fetch('/api/v1/auth/sessions', { cache: 'no-store' }),
+        fetch('/api/v1/master/catalog/active', { cache: 'no-store' }),
       ]);
       if (permissionResponse.ok) {
         setPermissions((await permissionResponse.json()) as PermissionOption[]);
+      }
+      if (catalogResponse.ok) {
+        const catalog = (await catalogResponse.json()) as MasterCatalog;
+        setLines(catalog.lines ?? []);
       }
       if (accountResponse.status === 403) {
         setDenied(await readError(accountResponse, 'Akun login ini tidak memiliki hak admin.accounts.'));
@@ -106,6 +114,7 @@ export function AccountsPanel() {
       fullName: account.fullName,
       status: account.status,
       password: '',
+      assignedLineId: account.assignedLineId ?? '',
       permissions: [...account.permissions],
     });
   };
@@ -121,12 +130,14 @@ export function AccountsPanel() {
           email: draft.email.trim().toLowerCase(),
           fullName: draft.fullName.trim(),
           password: draft.password,
+          assignedLineId: draft.assignedLineId || null,
           permissions: draft.permissions,
         }
       : {
           id: draft.id,
           fullName: draft.fullName.trim(),
           status: draft.status,
+          assignedLineId: draft.assignedLineId,
           permissions: draft.permissions,
           newPassword: draft.password || undefined,
         };
@@ -184,6 +195,7 @@ export function AccountsPanel() {
   }
 
   const activeSessions = sessions.filter((item) => !item.revoked);
+  const rolePresets = buildRolePresets(permissions);
 
   return (
     <div className="stack">
@@ -251,14 +263,29 @@ export function AccountsPanel() {
               <span className="helper">Akun nonaktif ditolak saat login dan sesi berjalan berhenti berlaku.</span>
             </label>
           ) : null}
+          <label>
+            Penugasan Line (opsional)
+            <select
+              value={draft.assignedLineId}
+              onChange={(event) => setDraft((current) => ({ ...current, assignedLineId: event.target.value }))}
+            >
+              <option value="">Semua Line (pilih di beranda)</option>
+              {lines.map((line) => (
+                <option key={line.id} value={line.id}>
+                  {line.code} — {line.name}
+                </option>
+              ))}
+            </select>
+            <span className="helper">Jika dipilih, akun otomatis mengikuti WO aktif pada Line tersebut.</span>
+          </label>
           <div style={{ gridColumn: '1 / -1' }}>
             <label>Preset role
-              <select value={matchingRole(draft.permissions)?.label ?? ''} onChange={(event) => {
-                const role = ROLE_PRESETS.find((item) => item.label === event.target.value);
+              <select value={matchingRole(draft.permissions, permissions)?.label ?? ''} onChange={(event) => {
+                const role = rolePresets.find((item) => item.label === event.target.value);
                 if (role) setDraft((current) => ({ ...current, permissions: [...role.permissions] }));
               }}>
                 <option value="">Izin khusus</option>
-                {ROLE_PRESETS.map((role) => <option key={role.label} value={role.label}>{role.label}</option>)}
+                {rolePresets.map((role) => <option key={role.label} value={role.label}>{role.label}</option>)}
               </select>
             </label>
             <span className="helper" style={{ display: 'block', marginBottom: 6 }}>

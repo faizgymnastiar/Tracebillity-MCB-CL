@@ -5,7 +5,7 @@ import { ProductionDesk } from '@/components/traceability/ProductionDesk';
 import { AdminProductionDashboard } from '@/components/traceability/AdminProductionDashboard';
 import { PageHeader, Panel } from '@/components/ui/SharedUi';
 import { Icon, type IconName } from '@/components/ui/Icon';
-import { NAVIGATION_GROUPS, getNavLabelBySlug } from '@/lib/navigation';
+import { buildNavigationGroups, getNavLabelBySlug } from '@/lib/navigation';
 import { getDailySummary, getHealth, getPublicConfig } from '@/server/trace-backend';
 import { formatDateDisplay, formatNumber } from '@/lib/formatters';
 import { PERMISSIONS, getTraceSession } from '@/server/session';
@@ -25,12 +25,13 @@ export default async function HomePage({ searchParams }: {
     getHealth(),
     canReadHistory && !showAdminReport ? getDailySummary() : null,
   ]);
-  const modules = NAVIGATION_GROUPS.flatMap((group) => group.items)
-    .filter((item) => item.href !== '/' && profile.permissions.includes(item.requiredPermission));
+  const modules = buildNavigationGroups(profile.permissions, config.ngStations)
+    .flatMap((group) => group.items)
+    .filter((item) => item.href !== '/');
 
   return (
     <AppShell profile={profile} companyName={config.companyName} subtitle={config.subtitle}
-      logoDataUrl={config.logoDataUrl} health={health}>
+      logoDataUrl={config.logoDataUrl} health={health} stations={config.ngStations}>
       <div className="control-room">
         <PageHeader eyebrow="Traceability" title={getNavLabelBySlug('home', 'Control Room')}
           description={`Halo, ${profile.fullName}. ${profile.roles.join(' · ')}`} />

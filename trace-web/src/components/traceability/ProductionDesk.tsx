@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { MasterCatalog, ProductionContext, WorkOrderInfo } from '@/types';
+import type { MasterCatalog, ProductionContext, ProductionOverview, WorkOrderInfo } from '@/types';
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/formatters';
 import { Icon } from '@/components/ui/Icon';
@@ -16,7 +16,17 @@ interface WoDraft {
   startSeqText: string;
 }
 
-const FLOOR_HAK = ['scan.unit', 'scan.inner', 'scan.outer', 'ng.record'];
+const FLOOR_HAK = [
+  'production.manage',
+  'admin.master',
+  'admin.accounts',
+  'station.all',
+  'repair.record',
+  'ng.record',
+  'scan.unit',
+  'scan.inner',
+  'scan.outer',
+];
 
 function emptyDraft(key: number): WoDraft {
   return {
@@ -64,6 +74,9 @@ async function readError(response: Response, fallback: string): Promise<string> 
  */
 export function ProductionDesk() {
   const [production, setProduction] = useState<ProductionContext | null>(null);
+  const [activeSessions, setActiveSessions] = useState<ProductionContext[]>([]);
+  const [canManage, setCanManage] = useState(false);
+  const [lockedLineId, setLockedLineId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<MasterCatalog | null>(null);
   const [hak, setHak] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,8 +106,11 @@ export function ProductionDesk() {
         if (me.production) setProduction(me.production);
       }
       if (currentResponse.ok) {
-        const current = (await currentResponse.json()) as { active: boolean; production: ProductionContext | null };
+        const current = (await currentResponse.json()) as ProductionOverview;
         setProduction(current.production);
+        setCanManage(Boolean(current.canManage));
+        setLockedLineId(current.lockedLineId ?? null);
+        setActiveSessions(current.activeSessions ?? []);
       }
     } catch {
       setError('Gagal memuat konteks produksi.');
@@ -112,7 +128,10 @@ export function ProductionDesk() {
       .catch(() => undefined);
   }, [reload]);
 
-  const canOperate = useMemo(() => hak.some((item) => FLOOR_HAK.includes(item)), [hak]);
+  const canOperate = useMemo(
+    () => hak.some((item) => FLOOR_HAK.includes(item) || item.startsWith('station:')),
+    [hak],
+  );
   const shiftChoices = catalog?.shifts ?? [];
   const lineChoices = catalog?.lines ?? [];
   const poleChoices = catalog?.poles ?? [];
@@ -133,7 +152,7 @@ export function ProductionDesk() {
     setNotice('');
     const firstPole = poleChoices[0];
     setShiftId(shiftChoices[0]?.id ?? '');
-    setLineId(lineChoices[0]?.id ?? '');
+    setLineId(lockedLineId ?? lineChoices[0]?.id ?? '');
     setPoleId(firstPole?.id ?? '');
     const matchingSkus = firstPole
       ? (catalog?.skus ?? []).filter((s) => s.poleId === firstPole.id)
@@ -184,9 +203,30 @@ export function ProductionDesk() {
       }
       setProduction((await response.json()) as ProductionContext);
       setModalOpen(false);
-      setNotice('Sesi produksi aktif. Layar scan akan memakai konteks ini.');
+      setNotice('Sesi produksi Line aktif. Seluruh operator pada Line ini otomatis terhubung ke WO ini.');
+      await reload();
     } catch {
       setError('Tidak dapat menghubungi server.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectLine = async (targetLineId: string): Promise<void> => {
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/v1/production/select-line', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ lineId: targetLineId }),
+      });
+      if (!response.ok) {
+        setError(await readError(response, 'Gagal memilih Line aktif.'));
+        return;
+      }
+      setProduction((await response.json()) as ProductionContext);
+      setNotice('Line aktif diperbarui untuk sesi Anda.');
     } finally {
       setBusy(false);
     }
@@ -252,13 +292,15 @@ export function ProductionDesk() {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/v1/production/end', { method: 'DELETE' });
+      const lineQuery = production?.lineId ? `?lineId=${encodeURIComponent(production.lineId)}` : '';
+      const response = await fetch(`/api/v1/production/end${lineQuery}`, { method: 'DELETE' });
       if (!response.ok) {
         setError(await readError(response, 'Mengakhiri sesi gagal.'));
         return;
       }
       setProduction(null);
-      setNotice('Sesi produksi diakhiri. Mulai sesi baru untuk melanjutkan produksi.');
+      setNotice('Sesi produksi Line diakhiri. Mulai sesi baru untuk melanjutkan produksi.');
+      await reload();
     } finally {
       setBusy(false);
     }
@@ -283,26 +325,50 @@ export function ProductionDesk() {
           <p className="lead" style={{ marginBottom: 0 }}>
             {production
               ? `${production.skuName} (${production.familyCode}) • Line ${production.lineName} • Shift ${production.shiftName}`
-              : canOperate
-                ? 'Klik "Mulai produksi" untuk memilih shift, line, SKU, dan work order hari ini.'
-                : 'Akun ini tidak memiliki hak operasi lantai produksi.'}
+              : canManage
+                ? 'Klik "Mulai produksi" untuk memilih shift, line, SKU, dan work order Line hari ini.'
+                : canOperate
+                  ? 'Menunggu Leader Produksi memulai sesi & WO pada Line Anda.'
+                  : 'Akun ini tidak memiliki hak operasi lantai produksi.'}
             {production ? ` • konteks v${production.contextVersion}` : ''}
           </p>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          {!production && canOperate ? (
+          {canManage ? (
             <button type="button" className="hero-button primary" onClick={openModal} disabled={busy}>
-              <Icon name="check" size={14} /> Mulai produksi
+              <Icon name="check" size={14} /> {production ? 'Mulai sesi Line baru' : 'Mulai produksi'}
             </button>
           ) : null}
-          {production && canOperate ? (
+          {production && canManage ? (
             <button type="button" className="hero-button ghost" style={{ borderColor: '#a30f2d', color: '#a30f2d' }}
               onClick={() => void endSession()} disabled={busy}>
               Akhiri sesi
             </button>
           ) : null}
+          {!canManage && canOperate ? (
+            <button type="button" className="hero-button ghost" style={{ borderColor: '#cbd5e1', color: '#161b41' }}
+              onClick={() => void reload()} disabled={busy}>
+              <Icon name="refresh" size={14} /> Muat ulang sesi Line
+            </button>
+          ) : null}
         </div>
       </div>
+
+      {!lockedLineId && activeSessions.length > 1 ? (
+        <div className="seg-tabs" style={{ marginTop: 12 }} aria-label="Pilih Line aktif">
+          {activeSessions.map((item) => (
+            <button
+              key={item.productionSessionId}
+              type="button"
+              className={cn('seg-tab', item.lineId === production?.lineId && 'active')}
+              onClick={() => void selectLine(item.lineId ?? '')}
+              disabled={busy}
+            >
+              {item.lineCode} — {item.activeWorkOrderNumber ?? item.skuCode}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {error ? <div className="scan-alert error" style={{ marginTop: 14 }}>{error}</div> : null}
       {notice && !error ? <div className="scan-alert ok" style={{ marginTop: 14 }}>{notice}</div> : null}
@@ -312,7 +378,7 @@ export function ProductionDesk() {
           <Panel
             title={`Work order dalam sesi (${production.workOrders.length})`}
             actions={
-              canOperate ? (
+              canManage ? (
                 <button type="button" onClick={() => { setAddWoOpen((open) => !open); setError(''); }}>
                   <b aria-hidden="true">+</b> Tambah WO
                 </button>
@@ -390,7 +456,7 @@ export function ProductionDesk() {
                       {isActive ? (
                         <StatusBadge tone="ok">AKTIF</StatusBadge>
                       ) : (
-                        canOperate ? (
+                        canManage ? (
                           <button type="button" className="link" onClick={() => void switchWorkOrder(wo.number)} disabled={busy}>
                             Jadikan aktif
                           </button>
@@ -434,7 +500,12 @@ export function ProductionDesk() {
                   </label>
                   <label className="login-field">
                     <span className="login-label">Line / Mesin</span>
-                    <select className="login-input" value={lineId} onChange={(event) => setLineId(event.target.value)}>
+                    <select
+                      className="login-input"
+                      value={lineId}
+                      disabled={Boolean(lockedLineId)}
+                      onChange={(event) => setLineId(event.target.value)}
+                    >
                       {lineChoices.map((item) => (
                         <option key={item.id} value={item.id}>{item.code} — {item.name}</option>
                       ))}

@@ -27,12 +27,12 @@ public sealed class LabelIssuanceLedger
     public bool Exists => File.Exists(_path);
 
     public long? TryReadHighWater(out string? error) =>
-        TryReadHighWater(StockLabelRules.Ng, out error);
+        TryReadHighWater(StockLabelRules.Internal, out error);
 
     /// <summary>Batas tertinggi yang tercatat untuk namespace tertentu. Null bila berkas belum ada/tidak terbaca.</summary>
     public long? TryReadHighWater(string ns, out string? error)
     {
-        var canonical = StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Ng;
+        var canonical = StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Internal;
         error = null;
         if (!Exists) return null;
 
@@ -81,14 +81,14 @@ public sealed class LabelIssuanceLedger
 
     public void AppendReconciliation(string ns, long highWaterSeq, string actor, string note)
     {
-        var canonical = StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Ng;
+        var canonical = StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Internal;
         var marker = canonical == StockLabelRules.Ng ? "RECONCILE" : $"RECONCILE:{canonical}";
         Append(marker, 0, highWaterSeq, string.IsNullOrWhiteSpace(note) ? actor : $"{actor} — {note}");
     }
 
     private static bool TryReadEntry(string line, out string ns, out long lastSeq)
     {
-        ns = StockLabelRules.Ng;
+        ns = StockLabelRules.Internal;
         lastSeq = 0;
         var parts = line.Split('|');
         if (parts.Length < 4) return false;
@@ -99,6 +99,9 @@ public sealed class LabelIssuanceLedger
     private static string NamespaceOfBatchMarker(string marker)
     {
         var trimmed = marker.Trim();
+        if (trimmed.StartsWith("LB-INT-", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("RECONCILE:INT", StringComparison.OrdinalIgnoreCase))
+            return StockLabelRules.Internal;
         if (trimmed.StartsWith("LB-INNER-", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Equals("RECONCILE:INNER", StringComparison.OrdinalIgnoreCase))
             return StockLabelRules.Inner;

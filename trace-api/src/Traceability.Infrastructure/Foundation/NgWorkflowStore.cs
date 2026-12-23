@@ -33,18 +33,21 @@ public sealed class NgWriteCommand
     public int MaxAttempts { get; set; } = NgAttemptRules.DefaultMaxAttempts;
     public string Note { get; set; } = string.Empty;
 
-    /// <summary>ID label internal (NG-000123) untuk operasi NG/rework/OK pasangan.</summary>
+    /// <summary>ID label internal (INT-000123 / NG-000123) untuk operasi station/repair/pairing.</summary>
     public string LabelId { get; set; } = string.Empty;
+    public string LabelPayload { get; set; } = string.Empty;
     /// <summary>Serial hasil ketik/scan operator; null pada NG pertama.</summary>
     public string? Serial { get; set; }
-    /// <summary>ID unit, serial, atau label untuk operasi rework.</summary>
+    /// <summary>ID unit, serial, atau label untuk operasi repair.</summary>
     public string UnitRef { get; set; } = string.Empty;
-    /// <summary>Aksi perbaikan singkat yang disimpan pada catatan rework.</summary>
+    /// <summary>Aksi perbaikan singkat yang disimpan pada catatan repair.</summary>
     public string ReworkAction { get; set; } = string.Empty;
 
     public string StageId { get; set; } = string.Empty;
     public string StageCode { get; set; } = string.Empty;
     public string StageName { get; set; } = string.Empty;
+    public int StageSeq { get; set; }
+    public string FirstStageLabel { get; set; } = string.Empty;
     public string DefectId { get; set; } = string.Empty;
     public string DefectGroup { get; set; } = string.Empty;
     public string DefectName { get; set; } = string.Empty;
@@ -56,9 +59,14 @@ public sealed class NgWriteCommand
     public string? SnPattern { get; set; }
 }
 
-/// <summary>Hitungan layar karantina: antrean status, OK hari ini, dan volume kejadian.</summary>
+/// <summary>Hitungan layar karantina/station: antrean status, OK hari ini, dan volume kejadian.</summary>
 public sealed class NgWorkloadCounts
 {
+    public int InProgress { get; set; }
+    public int ReadyPairing { get; set; }
+    public int StationWaiting { get; set; }
+    public int StationOkToday { get; set; }
+    public int StationNgToday { get; set; }
     public int Quarantine { get; set; }
     public int Retest { get; set; }
     public int QcHold { get; set; }
@@ -78,6 +86,7 @@ public sealed class NgWorkflowStore
     private const string UnitSelect =
         "SELECT u.id AS id, u.serial AS serial, u.label_id AS label_id, u.status AS status, " +
         "u.attempts AS attempts, u.family_code AS family_code, u.sku_code AS sku_code, u.stage_code AS stage_code, " +
+        "u.next_stage_code AS next_stage_code, " +
         "u.origin_wo_id AS origin_wo_id, u.origin_wo_number AS origin_wo_number, " +
         "u.origin_client AS origin_client, u.origin_session_id AS origin_session_id, " +
         "u.target_wo_id AS target_wo_id, u.target_wo_number AS target_wo_number, " +
@@ -87,6 +96,11 @@ public sealed class NgWorkflowStore
         "u.created_at_utc AS created_at_utc, u.updated_at_utc AS updated_at_utc, " +
         "(SELECT l.payload FROM ng_labels l WHERE l.id = u.label_id) AS label_payload " +
         "FROM units u";
+
+    private const string StationScanSelect =
+        "SELECT id, unit_id, seq, label_id, stage_id, stage_code, stage_name, stage_seq, attempt_no, " +
+        "wo_id, wo_number, actor_account_id, actor_name, shift_code, line_code, sku_code, family_code, " +
+        "session_id, note, occurred_at_utc FROM unit_station_scans";
 
     private const string NgEventSelect =
         "SELECT id, unit_id, seq, label_id, stage_id, stage_code, stage_name, defect_id, defect_group, defect_name, " +
@@ -140,6 +154,73 @@ public sealed class NgWorkflowStore
     {
         using var connection = _db.OpenConnection();
         return FindUnitBySerialCore(connection, serial);
+    }
+
+    public StationScanRecord? FindStationScan(string scanId)
+    {
+        if (string.IsNullOrWhiteSpace(scanId)) return null;
+        using var connection = _db.OpenConnection();
+        return Sql.ReadOne(connection, $"{StationScanSelect} WHERE id = @id;", MapStationScan, ("@id", scanId));
+    }
+
+    public List<StationScanRecord> StationScans(string unitId)
+    {
+        using var connection = _db.OpenConnection();
+        return Sql.ReadList(connection, $"{StationScanSelect} WHERE unit_id = @unitId ORDER BY seq;",
+            MapStationScan, ("@unitId", unitId));
+    }
+
+    public List<UnitRecord> StationWaitingUnits(string stageCode, string? skuCode, bool isFirstStage, int limit)
+    {
+        if (isFirstStage)
+        {
+            using var connection = _db.OpenConnection();
+            var sql = $"{UnitSelect} WHERE u.status = 'REWORK_RETEST' AND upper(u.next_stage_code) = upper(@stage) " +
+                      "AND (@sku IS NULL OR u.sku_code = @sku) ORDER BY u.last_event_at_utc DESC, u.id DESC";
+            if (limit > 0) sql += $" LIMIT {limit}";
+            return Sql.ReadList(connection, sql + ";", MapUnit, ("@stage", stageCode), ("@sku", skuCode));
+        }
+
+        using var conn = _db.OpenConnection();
+        var q = $"{UnitSelect} WHERE u.status IN ('IN_PROGRESS', 'REWORK_RETEST') " +
+                "AND upper(u.next_stage_code) = upper(@stage) AND (@sku IS NULL OR u.sku_code = @sku) " +
+                "ORDER BY u.last_event_at_utc ASC, u.id ASC";
+        if (limit > 0) q += $" LIMIT {limit}";
+        return Sql.ReadList(conn, q + ";", MapUnit, ("@stage", stageCode), ("@sku", skuCode));
+    }
+
+    public List<RecentStationScanDto> RecentStationActivity(string stageCode, string fromUtc, string toUtc, int limit)
+    {
+        using var connection = _db.OpenConnection();
+        return Sql.ReadList(connection, """
+            SELECT id, label_payload, result, stage_code, defect_name, actor_name, occurred_at_utc
+            FROM (
+                SELECT s.id, COALESCE(l.payload, s.label_id) AS label_payload, 'OK' AS result,
+                       s.stage_code, '' AS defect_name, s.actor_name, s.occurred_at_utc
+                FROM unit_station_scans s
+                LEFT JOIN ng_labels l ON l.id = s.label_id
+                WHERE upper(s.stage_code) = upper(@stage) AND s.occurred_at_utc >= @from AND s.occurred_at_utc < @to
+                UNION ALL
+                SELECT e.id, COALESCE(l.payload, e.label_id) AS label_payload, 'NG' AS result,
+                       e.stage_code, e.defect_name, e.actor_name, e.occurred_at_utc
+                FROM unit_ng_events e
+                LEFT JOIN ng_labels l ON l.id = e.label_id
+                WHERE upper(e.stage_code) = upper(@stage) AND e.occurred_at_utc >= @from AND e.occurred_at_utc < @to
+            ) t
+            ORDER BY occurred_at_utc DESC
+            LIMIT @limit;
+            """,
+            reader => new RecentStationScanDto
+            {
+                Id = Sql.Text(reader, "id"),
+                LabelPayload = Sql.Text(reader, "label_payload"),
+                Result = Sql.Text(reader, "result"),
+                StageCode = Sql.Text(reader, "stage_code"),
+                DefectName = Sql.Text(reader, "defect_name"),
+                ActorName = Sql.Text(reader, "actor_name"),
+                OccurredAtUtc = Sql.Text(reader, "occurred_at_utc"),
+            },
+            ("@stage", stageCode), ("@from", fromUtc), ("@to", toUtc), ("@limit", limit));
     }
 
     public NgEventRecord? FindNgEvent(string eventId)
@@ -207,11 +288,35 @@ public sealed class NgWorkflowStore
     }
 
     /// <summary>Hitungan layar; rentang UTC sudah dihitung service dari hari WIB.</summary>
-    public NgWorkloadCounts Counts(string fromUtc, string toUtc)
+    public NgWorkloadCounts Counts(string fromUtc, string toUtc, string? stationCode = null, string? skuCode = null)
     {
         using var connection = _db.OpenConnection();
+        var stageFilter = string.IsNullOrWhiteSpace(stationCode) ? null : stationCode.Trim().ToUpperInvariant();
+        var skuFilter = string.IsNullOrWhiteSpace(skuCode) ? null : skuCode.Trim();
         return new NgWorkloadCounts
         {
+            InProgress = (int)Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM units WHERE status = 'IN_PROGRESS';"),
+            ReadyPairing = (int)Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM units WHERE status = 'READY_PAIRING';"),
+            StationWaiting = stageFilter is null
+                ? 0
+                : (int)Sql.ScalarLong(connection,
+                    "SELECT COUNT(1) FROM units WHERE status IN ('IN_PROGRESS', 'REWORK_RETEST') " +
+                    "AND upper(next_stage_code) = @stage AND (@sku IS NULL OR sku_code = @sku);",
+                    ("@stage", stageFilter), ("@sku", skuFilter)),
+            StationOkToday = stageFilter is null
+                ? 0
+                : (int)Sql.ScalarLong(connection,
+                    "SELECT COUNT(1) FROM unit_station_scans WHERE upper(stage_code) = @stage " +
+                    "AND occurred_at_utc >= @from AND occurred_at_utc < @to;",
+                    ("@stage", stageFilter), ("@from", fromUtc), ("@to", toUtc)),
+            StationNgToday = stageFilter is null
+                ? 0
+                : (int)Sql.ScalarLong(connection,
+                    "SELECT COUNT(1) FROM unit_ng_events WHERE upper(stage_code) = @stage " +
+                    "AND occurred_at_utc >= @from AND occurred_at_utc < @to;",
+                    ("@stage", stageFilter), ("@from", fromUtc), ("@to", toUtc)),
             Quarantine = (int)Sql.ScalarLong(connection,
                 "SELECT COUNT(1) FROM units WHERE status = 'NG_QUARANTINE';"),
             Retest = (int)Sql.ScalarLong(connection,
@@ -235,10 +340,10 @@ public sealed class NgWorkflowStore
     // -----------------------------------------------------------------------
 
     /// <summary>
-    /// NG pertama: ikat label stok AVAILABLE ke unit baru, simpan kejadian seq 1,
-    /// status Karantina. Label yang sudah terikat tidak dapat dipakai unit lain.
+    /// Scan OK pada satu station inspeksi (ST-01 .. ST-08).
+    /// Di station pertama, ID Internal stok AVAILABLE terkecil wajib dipakai urut (+1) dan diikat ke unit baru.
     /// </summary>
-    public NgWriteOutcome RecordFirstNg(NgWriteCommand cmd)
+    public NgWriteOutcome RecordStationOk(NgWriteCommand cmd, bool isFirstStage, string? nextStageCode)
     {
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
@@ -246,65 +351,145 @@ public sealed class NgWorkflowStore
         {
             InsertKey(connection, cmd);
 
-            var labelStatus = Sql.ScalarText(connection,
-                "SELECT status FROM ng_labels WHERE id = @id AND namespace = 'NG';", ("@id", cmd.LabelId));
-            if (labelStatus is null)
+            var labelRow = Sql.ReadOne(connection,
+                "SELECT id, status, payload FROM ng_labels WHERE id = @id AND namespace IN ('INT', 'NG');",
+                reader => new
+                {
+                    Id = Sql.Text(reader, "id"),
+                    Status = Sql.Text(reader, "status"),
+                    Payload = Sql.Text(reader, "payload"),
+                },
+                ("@id", cmd.LabelId))
+                ?? throw FoundationErrors.Conflict("LABEL_UNKNOWN",
+                    $"ID Internal {cmd.LabelId} belum pernah diterbitkan.");
+
+            if (string.Equals(labelRow.Status, LabelStatus.Void, StringComparison.Ordinal))
             {
-                throw FoundationErrors.Conflict("LABEL_UNKNOWN",
-                    $"Label {cmd.LabelId} belum pernah diterbitkan.");
+                throw FoundationErrors.Conflict("LABEL_VOID", $"ID Internal {cmd.LabelId} sudah dibatalkan.");
             }
 
-            if (string.Equals(labelStatus, LabelStatus.Void, StringComparison.Ordinal))
+            var unit = FindUnitByLabelCore(connection, cmd.LabelId);
+            var nextStatus = string.IsNullOrWhiteSpace(nextStageCode) ? UnitStatus.ReadyPairing : UnitStatus.InProgress;
+            string unitId;
+            int attemptNo;
+            int scanSeq;
+
+            if (unit is null)
             {
-                throw FoundationErrors.Conflict("LABEL_VOID", $"Label {cmd.LabelId} sudah dibatalkan.");
+                if (!isFirstStage)
+                {
+                    throw FoundationErrors.Conflict("STATION_OUT_OF_ORDER",
+                        $"ID Internal {labelRow.Payload} belum dipindai di station pertama ({cmd.FirstStageLabel}).");
+                }
+
+                if (!string.Equals(labelRow.Status, LabelStatus.Available, StringComparison.Ordinal))
+                {
+                    throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
+                        $"ID Internal {cmd.LabelId} sudah terikat ke unit lain.");
+                }
+
+                var nextInt = Sql.ReadOne(connection,
+                    "SELECT id, payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
+                    reader => new { Id = Sql.Text(reader, "id"), Payload = Sql.Text(reader, "payload") });
+                if (nextInt is not null && !string.Equals(nextInt.Id, cmd.LabelId, StringComparison.Ordinal))
+                {
+                    throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                        $"Scan ID Internal di station awal harus urut. ID berikutnya yang wajib dipakai: {nextInt.Payload} (diterima: {labelRow.Payload}).");
+                }
+
+                var bound = Sql.ExecuteCount(connection,
+                    "UPDATE ng_labels SET status = 'BOUND', bound_serial = @boundRef, bound_at_utc = @now " +
+                    "WHERE id = @id AND namespace IN ('INT', 'NG') AND status = 'AVAILABLE';",
+                    ("@boundRef", cmd.WorkOrderNumber is { Length: > 0 } ? $"WO {cmd.WorkOrderNumber}" : null),
+                    ("@now", cmd.NowUtc), ("@id", cmd.LabelId));
+                if (bound != 1)
+                {
+                    throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
+                        $"ID Internal {cmd.LabelId} baru saja dipakai operator lain; pindai label berikutnya.");
+                }
+
+                unitId = NewId();
+                attemptNo = 0;
+                scanSeq = 1;
+                Sql.Execute(connection,
+                    "INSERT INTO units (id, serial, label_id, status, attempts, family_code, sku_code, stage_code, next_stage_code, " +
+                    "origin_wo_id, origin_wo_number, origin_client, origin_session_id, " +
+                    "first_ng_at_utc, last_event_at_utc, created_at_utc, updated_at_utc) " +
+                    "VALUES (@id, NULL, @labelId, @status, 0, @family, @sku, @stage, @nextStage, " +
+                    "@woId, @woNumber, @client, @session, NULL, @now, @now, @now);",
+                    ("@id", unitId), ("@labelId", cmd.LabelId), ("@status", nextStatus),
+                    ("@family", cmd.FamilyCode), ("@sku", cmd.SkuCode), ("@stage", cmd.StageCode),
+                    ("@nextStage", nextStageCode), ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
+                    ("@client", cmd.WorkOrderClient), ("@session", cmd.SessionId), ("@now", cmd.NowUtc));
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(unit.SkuCode) &&
+                    !string.Equals(unit.SkuCode, cmd.SkuCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw FoundationErrors.Conflict("SKU_MISMATCH",
+                        $"Unit {labelRow.Payload} tercatat untuk SKU {unit.SkuCode}, bukan {cmd.SkuCode}.");
+                }
+
+                switch (unit.Status)
+                {
+                    case UnitStatus.OkFinal:
+                        throw FoundationErrors.Conflict("UNIT_FINISHED",
+                            "Unit ini sudah lulus Pairing ID & SN; tidak dapat dipindai di station lagi.");
+                    case UnitStatus.QcHold:
+                        throw FoundationErrors.Conflict("QC_HOLD",
+                            "Unit ini dalam status Tahan QC; menunggu disposisi QC.");
+                    case UnitStatus.Quarantine:
+                        throw FoundationErrors.Conflict("UNIT_IN_REPAIR",
+                            $"Unit {labelRow.Payload} sedang menunggu Repair (NG di {unit.StageCode}). Selesaikan Repair terlebih dahulu.");
+                    case UnitStatus.ReadyPairing:
+                        throw FoundationErrors.Conflict("STATION_ALREADY_COMPLETED",
+                            $"Unit {labelRow.Payload} sudah lulus semua station dan siap Pairing ID Internal + SN PLN.");
+                }
+
+                if (!string.Equals(unit.NextStageCode, cmd.StageCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    var expected = string.IsNullOrWhiteSpace(unit.NextStageCode) ? "station berikutnya" : unit.NextStageCode;
+                    throw FoundationErrors.Conflict("STATION_OUT_OF_ORDER",
+                        $"Unit {labelRow.Payload} wajib dipindai di station {expected} terlebih dahulu (bukan {cmd.StageCode}).");
+                }
+
+                unitId = unit.Id;
+                attemptNo = unit.Attempts;
+                scanSeq = (int)Sql.ScalarLong(connection,
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM unit_station_scans WHERE unit_id = @unitId;",
+                    ("@unitId", unitId));
+
+                var changed = Sql.ExecuteCount(connection,
+                    "UPDATE units SET status = @status, stage_code = @stage, next_stage_code = @nextStage, " +
+                    "last_event_at_utc = @now, updated_at_utc = @now " +
+                    "WHERE id = @id AND status IN ('IN_PROGRESS', 'REWORK_RETEST') AND upper(next_stage_code) = upper(@stage);",
+                    ("@status", nextStatus), ("@stage", cmd.StageCode), ("@nextStage", nextStageCode),
+                    ("@now", cmd.NowUtc), ("@id", unitId));
+                if (changed != 1)
+                {
+                    throw FoundationErrors.Conflict("STATE_CHANGED",
+                        "Status unit berubah saat transaksi berjalan; pindai ulang sekali lagi.");
+                }
             }
 
-            if (!string.Equals(labelStatus, LabelStatus.Available, StringComparison.Ordinal))
-            {
-                throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
-                    $"Label {cmd.LabelId} sudah terikat ke unit lain.");
-            }
-
-            var nextNg = Sql.ReadOne(connection,
-                "SELECT id, payload FROM ng_labels WHERE namespace = 'NG' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
-                (reader) => new { Id = Sql.Text(reader, "id"), Payload = Sql.Text(reader, "payload") });
-            if (nextNg is not null && !string.Equals(nextNg.Id, cmd.LabelId, StringComparison.Ordinal))
-            {
-                throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
-                    $"Scan label NG harus urut. Label berikutnya yang wajib dipakai: {nextNg.Payload} (diterima: {cmd.LabelId}).");
-            }
-
-            // UPDATE bersyarat lebih dulu: lock transaksi tulis membuat dua pemindaian
-            // paralel tidak mungkin sama-sama berhasil mengikat label yang sama.
-            var bound = Sql.ExecuteCount(connection,
-                "UPDATE ng_labels SET status = 'BOUND', bound_serial = @serial, bound_at_utc = @now " +
-                "WHERE id = @id AND namespace = 'NG' AND status = 'AVAILABLE';",
-                ("@serial", cmd.Serial), ("@now", cmd.NowUtc), ("@id", cmd.LabelId));
-            if (bound != 1)
-            {
-                throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
-                    $"Label {cmd.LabelId} baru saja dipakai operator lain; pindai label berikutnya.");
-            }
-
-            var unitId = NewId();
-            var eventId = NewId();
+            var scanId = NewId();
             Sql.Execute(connection,
-                "INSERT INTO units (id, serial, label_id, status, attempts, family_code, sku_code, stage_code, " +
-                "origin_wo_id, origin_wo_number, origin_client, origin_session_id, " +
-                "first_ng_at_utc, last_event_at_utc, created_at_utc, updated_at_utc) " +
-                "VALUES (@id, @serial, @labelId, @status, 0, @family, @sku, @stage, " +
-                "@woId, @woNumber, @client, @session, @now, @now, @now, @now);",
-                ("@id", unitId), ("@serial", cmd.Serial), ("@labelId", cmd.LabelId),
-                ("@status", UnitStatus.Quarantine), ("@family", cmd.FamilyCode), ("@sku", cmd.SkuCode),
-                ("@stage", cmd.StageCode), ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
-                ("@client", cmd.WorkOrderClient), ("@session", cmd.SessionId), ("@now", cmd.NowUtc));
+                "INSERT INTO unit_station_scans (id, unit_id, seq, label_id, stage_id, stage_code, stage_name, stage_seq, " +
+                "attempt_no, wo_id, wo_number, actor_account_id, actor_name, shift_code, line_code, sku_code, family_code, " +
+                "session_id, note, occurred_at_utc) " +
+                "VALUES (@id, @unitId, @seq, @labelId, @stageId, @stageCode, @stageName, @stageSeq, @attempt, @woId, @woNumber, " +
+                "@accountId, @actor, @shift, @line, @sku, @family, @session, @note, @now);",
+                ("@id", scanId), ("@unitId", unitId), ("@seq", scanSeq), ("@labelId", cmd.LabelId),
+                ("@stageId", cmd.StageId), ("@stageCode", cmd.StageCode), ("@stageName", cmd.StageName),
+                ("@stageSeq", cmd.StageSeq), ("@attempt", attemptNo), ("@woId", cmd.WorkOrderId),
+                ("@woNumber", cmd.WorkOrderNumber), ("@accountId", cmd.ActorAccountId), ("@actor", cmd.ActorName),
+                ("@shift", cmd.ShiftCode), ("@line", cmd.LineCode), ("@sku", cmd.SkuCode),
+                ("@family", cmd.FamilyCode), ("@session", cmd.SessionId), ("@note", cmd.Note), ("@now", cmd.NowUtc));
 
-            InsertNgEvent(connection, eventId, unitId, 1, 0, NgDisposition.ReworkRequired,
-                cmd.LabelId, cmd);
-
-            SealKey(connection, cmd.Key, unitId, eventId);
+            SealKey(connection, cmd.Key, unitId, scanId);
             transaction.Commit();
-            return new NgWriteOutcome { UnitId = unitId, RecordId = eventId };
+            return new NgWriteOutcome { UnitId = unitId, RecordId = scanId };
         }
         catch (DbException exception) when (IsKeyCollision(exception))
         {
@@ -319,10 +504,9 @@ public sealed class NgWorkflowStore
     }
 
     /// <summary>
-    /// NG ulang: hanya dari status Uji ulang (rework selesai). Kejadian baru tetap
-    /// baris terpisah; disposition menjadi Tahan QC bila percobaan sudah habis.
+    /// Catat NG pada satu station inspeksi (baik NG pertama di station awal maupun NG di station lanjutan / pasca-repair).
     /// </summary>
-    public NgWriteOutcome RecordRepeatNg(NgWriteCommand cmd)
+    public NgWriteOutcome RecordStationNg(NgWriteCommand cmd, bool isFirstStage)
     {
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
@@ -330,52 +514,134 @@ public sealed class NgWorkflowStore
         {
             InsertKey(connection, cmd);
 
-            var reference = cmd.LabelId.Length > 0 ? cmd.LabelId : cmd.UnitRef;
-            var unit = ResolveUnitCore(connection, reference)
-                ?? throw FoundationErrors.Conflict("UNIT_UNKNOWN",
-                    "Label ini belum terikat ke unit; catat sebagai NG pertama.");
+            var labelRow = Sql.ReadOne(connection,
+                "SELECT id, status, payload FROM ng_labels WHERE id = @id AND namespace IN ('INT', 'NG');",
+                reader => new
+                {
+                    Id = Sql.Text(reader, "id"),
+                    Status = Sql.Text(reader, "status"),
+                    Payload = Sql.Text(reader, "payload"),
+                },
+                ("@id", cmd.LabelId))
+                ?? throw FoundationErrors.Conflict("LABEL_UNKNOWN",
+                    $"ID Internal {cmd.LabelId} belum pernah diterbitkan.");
 
-            if (string.Equals(unit.Status, UnitStatus.OkFinal, StringComparison.Ordinal))
+            if (string.Equals(labelRow.Status, LabelStatus.Void, StringComparison.Ordinal))
             {
-                throw FoundationErrors.Conflict("UNIT_FINISHED",
-                    "Unit ini sudah lulus OK akhir; tidak dapat dicatat NG lagi.");
+                throw FoundationErrors.Conflict("LABEL_VOID", $"ID Internal {cmd.LabelId} sudah dibatalkan.");
             }
 
-            if (string.Equals(unit.Status, UnitStatus.QcHold, StringComparison.Ordinal))
+            var unit = FindUnitByLabelCore(connection, cmd.LabelId);
+            string unitId;
+            string eventId = NewId();
+
+            if (unit is null)
             {
-                throw FoundationErrors.Conflict("QC_HOLD",
-                    "Unit ini dalam Tahan QC; kejadian NG baru menunggu disposisi QC.");
+                if (!isFirstStage)
+                {
+                    throw FoundationErrors.Conflict("STATION_OUT_OF_ORDER",
+                        $"ID Internal {labelRow.Payload} belum dipindai di station pertama ({cmd.FirstStageLabel}).");
+                }
+
+                if (!string.Equals(labelRow.Status, LabelStatus.Available, StringComparison.Ordinal))
+                {
+                    throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
+                        $"ID Internal {cmd.LabelId} sudah terikat ke unit lain.");
+                }
+
+                var nextInt = Sql.ReadOne(connection,
+                    "SELECT id, payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
+                    reader => new { Id = Sql.Text(reader, "id"), Payload = Sql.Text(reader, "payload") });
+                if (nextInt is not null && !string.Equals(nextInt.Id, cmd.LabelId, StringComparison.Ordinal))
+                {
+                    throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
+                        $"Scan ID Internal di station awal harus urut. ID berikutnya yang wajib dipakai: {nextInt.Payload} (diterima: {labelRow.Payload}).");
+                }
+
+                var bound = Sql.ExecuteCount(connection,
+                    "UPDATE ng_labels SET status = 'BOUND', bound_serial = @boundRef, bound_at_utc = @now " +
+                    "WHERE id = @id AND namespace IN ('INT', 'NG') AND status = 'AVAILABLE';",
+                    ("@boundRef", cmd.WorkOrderNumber is { Length: > 0 } ? $"WO {cmd.WorkOrderNumber}" : null),
+                    ("@now", cmd.NowUtc), ("@id", cmd.LabelId));
+                if (bound != 1)
+                {
+                    throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
+                        $"ID Internal {cmd.LabelId} baru saja dipakai operator lain; pindai label berikutnya.");
+                }
+
+                unitId = NewId();
+                Sql.Execute(connection,
+                    "INSERT INTO units (id, serial, label_id, status, attempts, family_code, sku_code, stage_code, next_stage_code, " +
+                    "origin_wo_id, origin_wo_number, origin_client, origin_session_id, " +
+                    "first_ng_at_utc, last_event_at_utc, created_at_utc, updated_at_utc) " +
+                    "VALUES (@id, NULL, @labelId, @status, 0, @family, @sku, @stage, @stage, " +
+                    "@woId, @woNumber, @client, @session, @now, @now, @now, @now);",
+                    ("@id", unitId), ("@labelId", cmd.LabelId), ("@status", UnitStatus.Quarantine),
+                    ("@family", cmd.FamilyCode), ("@sku", cmd.SkuCode), ("@stage", cmd.StageCode),
+                    ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
+                    ("@client", cmd.WorkOrderClient), ("@session", cmd.SessionId), ("@now", cmd.NowUtc));
+
+                InsertNgEvent(connection, eventId, unitId, 1, 0, NgDisposition.ReworkRequired, cmd.LabelId, cmd);
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(unit.SkuCode) &&
+                    !string.Equals(unit.SkuCode, cmd.SkuCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw FoundationErrors.Conflict("SKU_MISMATCH",
+                        $"Unit {labelRow.Payload} tercatat untuk SKU {unit.SkuCode}, bukan {cmd.SkuCode}.");
+                }
+
+                switch (unit.Status)
+                {
+                    case UnitStatus.OkFinal:
+                        throw FoundationErrors.Conflict("UNIT_FINISHED",
+                            "Unit ini sudah lulus Pairing ID & SN; tidak dapat dicatat NG di station.");
+                    case UnitStatus.QcHold:
+                        throw FoundationErrors.Conflict("QC_HOLD",
+                            "Unit ini dalam status Tahan QC; kejadian NG baru menunggu disposisi QC.");
+                    case UnitStatus.Quarantine:
+                        throw FoundationErrors.Conflict("NG_DUPLICATE",
+                            $"Unit {labelRow.Payload} sedang menunggu Repair; selesaikan Repair sebelum uji ulang.");
+                    case UnitStatus.ReadyPairing:
+                        throw FoundationErrors.Conflict("STATION_ALREADY_COMPLETED",
+                            $"Unit {labelRow.Payload} sudah lulus semua station dan berada di tahap Pairing SN.");
+                }
+
+                if (!string.Equals(unit.NextStageCode, cmd.StageCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    var expected = string.IsNullOrWhiteSpace(unit.NextStageCode) ? "station berikutnya" : unit.NextStageCode;
+                    throw FoundationErrors.Conflict("STATION_OUT_OF_ORDER",
+                        $"Unit {labelRow.Payload} wajib dipindai di station {expected} terlebih dahulu (bukan {cmd.StageCode}).");
+                }
+
+                unitId = unit.Id;
+                var newStatus = NgAttemptRules.StatusAfterNg(unit.Attempts, cmd.MaxAttempts);
+                var disposition = NgAttemptRules.DispositionAfterNg(unit.Attempts, cmd.MaxAttempts);
+                var nextStageAfterNg = newStatus == UnitStatus.QcHold ? null : cmd.StageCode;
+                var seq = (int)Sql.ScalarLong(connection,
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM unit_ng_events WHERE unit_id = @unitId;",
+                    ("@unitId", unitId));
+
+                InsertNgEvent(connection, eventId, unitId, seq, unit.Attempts, disposition,
+                    unit.LabelId ?? cmd.LabelId, cmd);
+
+                var changed = Sql.ExecuteCount(connection,
+                    "UPDATE units SET status = @status, stage_code = @stage, next_stage_code = @nextStage, " +
+                    "first_ng_at_utc = COALESCE(first_ng_at_utc, @now), last_event_at_utc = @now, updated_at_utc = @now " +
+                    "WHERE id = @id AND status IN ('IN_PROGRESS', 'REWORK_RETEST') AND upper(next_stage_code) = upper(@stage);",
+                    ("@status", newStatus), ("@stage", cmd.StageCode), ("@nextStage", nextStageAfterNg),
+                    ("@now", cmd.NowUtc), ("@id", unitId));
+                if (changed != 1)
+                {
+                    throw FoundationErrors.Conflict("STATE_CHANGED",
+                        "Status unit berubah saat transaksi berjalan; pindai ulang sekali lagi.");
+                }
             }
 
-            if (!string.Equals(unit.Status, UnitStatus.Retest, StringComparison.Ordinal))
-            {
-                throw FoundationErrors.Conflict("NG_DUPLICATE",
-                    "Kejadian NG sebelumnya belum ditutup dengan rework selesai.");
-            }
-
-            var status = NgAttemptRules.StatusAfterNg(unit.Attempts, cmd.MaxAttempts);
-            var disposition = NgAttemptRules.DispositionAfterNg(unit.Attempts, cmd.MaxAttempts);
-            var seq = (int)Sql.ScalarLong(connection,
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM unit_ng_events WHERE unit_id = @unitId;",
-                ("@unitId", unit.Id));
-
-            var eventId = NewId();
-            InsertNgEvent(connection, eventId, unit.Id, seq, unit.Attempts, disposition,
-                unit.LabelId ?? cmd.LabelId, cmd);
-
-            var changed = Sql.ExecuteCount(connection,
-                "UPDATE units SET status = @status, stage_code = @stage, last_event_at_utc = @now, updated_at_utc = @now " +
-                "WHERE id = @id AND status = 'REWORK_RETEST';",
-                ("@status", status), ("@stage", cmd.StageCode), ("@now", cmd.NowUtc), ("@id", unit.Id));
-            if (changed != 1)
-            {
-                throw FoundationErrors.Conflict("STATE_CHANGED",
-                    "Status unit berubah saat transaksi berjalan; pindai ulang sekali lagi.");
-            }
-
-            SealKey(connection, cmd.Key, unit.Id, eventId);
+            SealKey(connection, cmd.Key, unitId, eventId);
             transaction.Commit();
-            return new NgWriteOutcome { UnitId = unit.Id, RecordId = eventId };
+            return new NgWriteOutcome { UnitId = unitId, RecordId = eventId };
         }
         catch (DbException exception) when (IsKeyCollision(exception))
         {
@@ -448,6 +714,7 @@ public sealed class NgWorkflowStore
 
             var changed = Sql.ExecuteCount(connection,
                 "UPDATE units SET attempts = @attempt, status = 'REWORK_RETEST', " +
+                "next_stage_code = COALESCE(NULLIF(stage_code, ''), next_stage_code), " +
                 "last_event_at_utc = @now, updated_at_utc = @now " +
                 "WHERE id = @id AND status = 'NG_QUARANTINE' AND attempts = @current;",
                 ("@attempt", attemptNo), ("@now", cmd.NowUtc), ("@id", unit.Id),
@@ -556,10 +823,10 @@ public sealed class NgWorkflowStore
     }
 
     /// <summary>
-    /// OK hasil rework: pasangan label (Uji ulang) + serial baru + WO tujuan pada satu
-    /// transaksi. WO tujuan wajib berbeda dari WO asal unit bila asalnya diketahui.
+    /// Pairing ID Internal + Serial Number PLN pada tahap akhir setelah lulus seluruh station.
+    /// Hasil Repair diizinkan masuk ke WO yang sama maupun WO berbeda.
     /// </summary>
-    public NgWriteOutcome RecordOkRework(NgWriteCommand cmd)
+    public NgWriteOutcome RecordOkPairing(NgWriteCommand cmd)
     {
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
@@ -570,42 +837,51 @@ public sealed class NgWorkflowStore
             if (cmd.LabelId.Length == 0)
             {
                 throw FoundationErrors.Conflict("LABEL_REQUIRED",
-                    "Mode rework membutuhkan QR label internal dan serial produk.");
+                    "Pairing akhir wajib memindai QR ID Internal dan Serial Number PLN.");
             }
 
             var labelStatus = Sql.ScalarText(connection,
-                "SELECT status FROM ng_labels WHERE id = @id AND namespace = 'NG';", ("@id", cmd.LabelId));
+                "SELECT status FROM ng_labels WHERE id = @id AND namespace IN ('INT', 'NG');", ("@id", cmd.LabelId));
             if (labelStatus is null)
             {
                 throw FoundationErrors.Conflict("LABEL_UNKNOWN",
-                    $"Label {cmd.LabelId} belum pernah diterbitkan.");
+                    $"ID Internal {cmd.LabelId} belum pernah diterbitkan.");
             }
 
             if (string.Equals(labelStatus, LabelStatus.Void, StringComparison.Ordinal))
             {
-                throw FoundationErrors.Conflict("LABEL_VOID", $"Label {cmd.LabelId} sudah dibatalkan.");
+                throw FoundationErrors.Conflict("LABEL_VOID", $"ID Internal {cmd.LabelId} sudah dibatalkan.");
             }
 
             var unit = FindUnitByLabelCore(connection, cmd.LabelId)
                 ?? throw FoundationErrors.Conflict("LABEL_UNBOUND",
-                    $"Label {cmd.LabelId} tidak terikat ke unit NG mana pun; gunakan mode serial.");
+                    $"ID Internal {cmd.LabelId} belum pernah dipindai di station inspeksi.");
 
-            if (string.Equals(unit.Status, UnitStatus.OkFinal, StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(unit.SkuCode) &&
+                !string.Equals(unit.SkuCode, cmd.SkuCode, StringComparison.OrdinalIgnoreCase))
             {
-                throw FoundationErrors.Conflict("UNIT_FINISHED",
-                    "Unit ini sudah lulus OK akhir; tidak dapat dipindai ulang.");
+                throw FoundationErrors.Conflict("SKU_MISMATCH",
+                    $"Unit {unit.LabelPayload ?? cmd.LabelId} tercatat untuk SKU {unit.SkuCode}, bukan {cmd.SkuCode}.");
             }
 
-            if (string.Equals(unit.Status, UnitStatus.QcHold, StringComparison.Ordinal))
+            switch (unit.Status)
             {
-                throw FoundationErrors.Conflict("QC_HOLD",
-                    "Unit ini dalam Tahan QC; OK akhir menunggu disposisi QC.");
-            }
-
-            if (!string.Equals(unit.Status, UnitStatus.Retest, StringComparison.Ordinal))
-            {
-                throw FoundationErrors.Conflict("OK_NOT_READY",
-                    "Unit masih menunggu rework selesai; OK akhir belum dapat dicatat.");
+                case UnitStatus.OkFinal:
+                    throw FoundationErrors.Conflict("UNIT_FINISHED",
+                        "Unit ini sudah lulus Pairing ID & SN; tidak dapat dipindai ulang.");
+                case UnitStatus.QcHold:
+                    throw FoundationErrors.Conflict("QC_HOLD",
+                        "Unit ini dalam status Tahan QC; Pairing menunggu disposisi QC.");
+                case UnitStatus.Quarantine:
+                    throw FoundationErrors.Conflict("OK_NOT_READY",
+                        $"Unit masih menunggu Repair (NG di {unit.StageCode}); selesaikan Repair dan uji ulang station dulu.");
+                case UnitStatus.InProgress:
+                case UnitStatus.Retest:
+                    throw FoundationErrors.Conflict("OK_NOT_READY",
+                        $"Unit belum menyelesaikan semua station inspeksi (menunggu station {unit.NextStageCode ?? "berikutnya"}).");
+                case var s when !string.Equals(s, UnitStatus.ReadyPairing, StringComparison.Ordinal):
+                    throw FoundationErrors.Conflict("OK_NOT_READY",
+                        "Unit belum siap Pairing ID Internal & SN PLN.");
             }
 
             if (unit.Serial is not null)
@@ -615,13 +891,6 @@ public sealed class NgWorkflowStore
             }
 
             var serial = cmd.Serial ?? string.Empty;
-            if (unit.OriginWorkOrderNumber is not null && cmd.WorkOrderNumber is not null &&
-                string.Equals(unit.OriginWorkOrderNumber, cmd.WorkOrderNumber, StringComparison.OrdinalIgnoreCase))
-            {
-                throw FoundationErrors.Conflict("WO_SAME",
-                    $"WO tujuan {cmd.WorkOrderNumber} sama dengan WO asal unit; pilih WO tujuan lain.");
-            }
-
             var other = FindUnitBySerialCore(connection, serial);
             if (other is not null && !string.Equals(other.Id, unit.Id, StringComparison.Ordinal))
             {
@@ -638,10 +907,10 @@ public sealed class NgWorkflowStore
             EnforceSequentialOkCore(connection, cmd, serial);
 
             var changed = Sql.ExecuteCount(connection,
-                "UPDATE units SET serial = @serial, status = 'OK_FINAL', target_wo_id = @woId, " +
+                "UPDATE units SET serial = @serial, status = 'OK_FINAL', next_stage_code = NULL, target_wo_id = @woId, " +
                 "target_wo_number = @woNumber, target_client = @client, target_session_id = @session, " +
                 "ok_at_utc = @now, ok_actor_name = @actor, last_event_at_utc = @now, updated_at_utc = @now " +
-                "WHERE id = @id AND status = 'REWORK_RETEST' AND serial IS NULL;",
+                "WHERE id = @id AND status = 'READY_PAIRING' AND serial IS NULL;",
                 ("@serial", serial), ("@woId", cmd.WorkOrderId), ("@woNumber", cmd.WorkOrderNumber),
                 ("@client", cmd.WorkOrderClient), ("@session", cmd.SessionId), ("@now", cmd.NowUtc),
                 ("@actor", cmd.ActorName), ("@id", unit.Id));
@@ -652,17 +921,18 @@ public sealed class NgWorkflowStore
             }
 
             Sql.Execute(connection,
-                "UPDATE ng_labels SET bound_serial = @serial WHERE id = @labelId AND bound_serial IS NULL;",
+                "UPDATE ng_labels SET bound_serial = @serial WHERE id = @labelId;",
                 ("@serial", serial), ("@labelId", cmd.LabelId));
 
             var okId = NewId();
+            var mode = unit.Attempts > 0 ? OkScanMode.RepairPair : OkScanMode.InternalPair;
             Sql.Execute(connection,
                 "INSERT INTO unit_ok_scans (id, unit_id, serial, label_id, mode, wo_target_id, wo_target_number, " +
                 "client, actor_account_id, actor_name, shift_code, line_code, sku_code, session_id, occurred_at_utc) " +
                 "VALUES (@id, @unitId, @serial, @labelId, @mode, @woId, @woNumber, @client, @accountId, @actor, " +
                 "@shift, @line, @sku, @session, @now);",
                 ("@id", okId), ("@unitId", unit.Id), ("@serial", serial), ("@labelId", cmd.LabelId),
-                ("@mode", OkScanMode.ReworkPair), ("@woId", cmd.WorkOrderId),
+                ("@mode", mode), ("@woId", cmd.WorkOrderId),
                 ("@woNumber", cmd.WorkOrderNumber), ("@client", cmd.WorkOrderClient),
                 ("@accountId", cmd.ActorAccountId), ("@actor", cmd.ActorName),
                 ("@shift", cmd.ShiftCode), ("@line", cmd.LineCode), ("@sku", cmd.SkuCode),
@@ -857,6 +1127,7 @@ public sealed class NgWorkflowStore
         FamilyCode = Sql.Text(reader, "family_code"),
         SkuCode = Sql.Text(reader, "sku_code"),
         StageCode = Sql.Text(reader, "stage_code"),
+        NextStageCode = Sql.NullableText(reader, "next_stage_code"),
         OriginWorkOrderId = Sql.NullableText(reader, "origin_wo_id"),
         OriginWorkOrderNumber = Sql.NullableText(reader, "origin_wo_number"),
         OriginClient = Sql.NullableText(reader, "origin_client"),
@@ -935,6 +1206,30 @@ public sealed class NgWorkflowStore
         OccurredAtUtc = Sql.Text(reader, "occurred_at_utc"),
     };
 
+    private static StationScanRecord MapStationScan(DbDataReader reader) => new()
+    {
+        Id = Sql.Text(reader, "id"),
+        UnitId = Sql.Text(reader, "unit_id"),
+        Seq = Sql.Int(reader, "seq"),
+        LabelId = Sql.Text(reader, "label_id"),
+        StageId = Sql.Text(reader, "stage_id"),
+        StageCode = Sql.Text(reader, "stage_code"),
+        StageName = Sql.Text(reader, "stage_name"),
+        StageSeq = Sql.Int(reader, "stage_seq"),
+        AttemptNo = Sql.Int(reader, "attempt_no"),
+        WorkOrderId = Sql.NullableText(reader, "wo_id"),
+        WorkOrderNumber = Sql.NullableText(reader, "wo_number"),
+        ActorAccountId = Sql.Text(reader, "actor_account_id"),
+        ActorName = Sql.Text(reader, "actor_name"),
+        ShiftCode = Sql.Text(reader, "shift_code"),
+        LineCode = Sql.Text(reader, "line_code"),
+        SkuCode = Sql.Text(reader, "sku_code"),
+        FamilyCode = Sql.Text(reader, "family_code"),
+        SessionId = Sql.Text(reader, "session_id"),
+        Note = Sql.Text(reader, "note"),
+        OccurredAtUtc = Sql.Text(reader, "occurred_at_utc"),
+    };
+
     private static void EnforceSequentialOkCore(DbConnection connection, NgWriteCommand cmd, string serial)
     {
         if (string.IsNullOrWhiteSpace(cmd.WorkOrderId))
@@ -1010,7 +1305,7 @@ public sealed class NgWorkflowStore
     {
         using var connection = _db.OpenConnection();
         var nextNg = Sql.ScalarText(connection,
-            "SELECT payload FROM ng_labels WHERE namespace = 'NG' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
+            "SELECT payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
 
         string? nextOk = null;
         var okCount = 0;

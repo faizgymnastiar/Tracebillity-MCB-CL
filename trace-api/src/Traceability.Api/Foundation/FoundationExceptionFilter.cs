@@ -68,6 +68,8 @@ public static class ScanPermissions
         PermissionCatalog.ScanUnit,
         PermissionCatalog.ScanInner,
         PermissionCatalog.ScanOuter,
+        PermissionCatalog.RepairRecord,
+        PermissionCatalog.StationAll,
         PermissionCatalog.NgRecord,
         PermissionCatalog.HistoryRead,
     ];
