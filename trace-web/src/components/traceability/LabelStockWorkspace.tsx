@@ -470,7 +470,11 @@ export function LabelStockWorkspace({
       setConfirmNote('');
       setNotice(
         channel === 'DIRECT_PRINTER'
-          ? `Job USB ${result.job.id} dibuat. Masukkan ID ini di komponen cetak Windows untuk mengirimnya ke printer.`
+          ? result.reused
+            ? `Batch ini sudah ada di antrean Argox (Job ${result.job.id.slice(0, 8)}). ` +
+              'Akan otomatis dicetak saat gulungan yang sesuai aktif.'
+            : `Job ${result.job.id.slice(0, 8)} masuk antrean Argox Otomatis. ` +
+              'Printer di PC operator akan mencetak otomatis sesuai gulungan aktif.'
           : `Job ${result.job.kind === 'REPRINT' ? 'cetak ulang' : 'cetak pertama'} ${result.job.quantity} label dibuat`
             + `${result.exportFilename ? ` dan ${result.exportFilename} diunduh` : ''}. `
             + 'Catat hasil cetak fisik setelah keluar dari NiceLabel.',
@@ -1673,7 +1677,7 @@ export function LabelStockWorkspace({
                           disabled={busy || !canManage}
                           onClick={() => void createJob(detail.batch.id, selected, 'DIRECT_PRINTER')}
                         >
-                          <Icon name="print" size={14} /> Job USB tanpa dialog
+                          <Icon name="print" size={14} /> Kirim ke Argox Otomatis
                         </button>
                       ) : null}
                       <button

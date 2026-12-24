@@ -386,6 +386,24 @@ public sealed class LabelStockService : ILabelStockService
                 $"Satu job cetak maksimal {Math.Max(1, _options.LabelMaxPerRequest)} label.");
         }
 
+        var normalizedChannel = PrintChannel.Normalize(input.Channel);
+        var fullBatchDirect = normalizedChannel == PrintChannel.DirectPrinter &&
+                              (input.LabelIds is null || input.LabelIds.Count == 0);
+        if (fullBatchDirect)
+        {
+            var pendingDirect = _store.FindPendingDirectJobForBatch(batch.Id);
+            if (pendingDirect is not null)
+            {
+                return new PrintJobResultDto
+                {
+                    Job = ToJobDto(pendingDirect),
+                    Reused = true,
+                    ExportCsv = null,
+                    ExportFilename = pendingDirect.ExportFilename,
+                };
+            }
+        }
+
         var idempotencyKey = string.IsNullOrWhiteSpace(input.IdempotencyKey)
             ? null
             : TrimKey(input.IdempotencyKey!);

@@ -33,11 +33,12 @@ if (!$Roll) {
     if (Test-Path -LiteralPath $path) {
         Write-Host "Gulungan tercatat di ${PrinterName}: $((Get-Content -LiteralPath $path -TotalCount 1).Trim())"
     } else {
-        Write-Host "Belum ada gulungan tercatat untuk $PrinterName. Jalankan dengan -Roll NG/INNER/OUTER."
+        Write-Host "Belum ada gulungan tercatat untuk $PrinterName. Jalankan dengan -Roll INT/INNER/OUTER."
     }
     return
 }
 
+$canonicalRoll = if ($Roll -eq 'NG') { 'INT' } else { $Roll }
 New-Item -ItemType Directory -Force -Path $folder | Out-Null
-Set-Content -LiteralPath $path -Value $Roll -Encoding ASCII
-Write-Host "Gulungan $PrinterName dicatat: $Roll. Job selain $Roll akan ditolak sampai gulungan diganti."
+Set-Content -LiteralPath $path -Value $canonicalRoll -Encoding ASCII
+Write-Host "Gulungan $PrinterName dicatat: $canonicalRoll. Job selain $canonicalRoll akan ditolak sampai gulungan diganti."

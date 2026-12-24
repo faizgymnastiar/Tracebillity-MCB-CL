@@ -23,8 +23,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($AppUrl.Scheme -ne 'https' -and !($AppUrl.Scheme -eq 'http' -and $AppUrl.IsLoopback)) {
-    throw 'Gunakan HTTPS atau alamat HTTP loopback.'
+$isPrivateHttp = $AppUrl.Scheme -eq 'http' -and (
+    $AppUrl.IsLoopback -or
+    $AppUrl.Host -match '^localhost$' -or
+    $AppUrl.Host -match '^10\.\d+\.\d+\.\d+$' -or
+    $AppUrl.Host -match '^192\.168\.\d+\.\d+$' -or
+    $AppUrl.Host -match '^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$'
+)
+if ($AppUrl.Scheme -ne 'https' -and !$isPrivateHttp) {
+    throw 'Gunakan HTTPS atau alamat LAN/loopback.'
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -81,6 +88,23 @@ try {
         throw "Job $JobId adalah label $jobKind, tetapi gulungan terpasang $loadedRoll. Ganti gulungan ke $jobKind, jalankan .\Set-ArgoxRoll.ps1 -PrinterName '$PrinterName' -Roll $jobKind, lalu cetak ulang job ini. Job belum diambil, jadi aman dicetak nanti."
     }
     $job = Invoke-RestMethod "$route/claim" -Method Post -WebSession $authSession
+    $profileNs = if (([string]$job.namespace).ToUpperInvariant() -eq 'NG') { 'INT' } else { ([string]$job.namespace).ToUpperInvariant() }
+    $profilesPath = Join-Path (Join-Path $env:ProgramData 'TraceLabel') 'argox-profiles.json'
+    if (Test-Path -LiteralPath $profilesPath) {
+        try {
+            $savedProfiles = Get-Content -LiteralPath $profilesPath -Raw | ConvertFrom-Json
+            $saved = $savedProfiles.$profileNs
+            if ($saved) {
+                if (!$PSBoundParameters.ContainsKey('VerticalGapMm') -and $null -ne $saved.VerticalGapMm) { $VerticalGapMm = [decimal]$saved.VerticalGapMm }
+                if ($profileNs -eq 'INT' -and !$PSBoundParameters.ContainsKey('LeftMarginMm') -and $null -ne $saved.LeftMarginMm) { $LeftMarginMm = [decimal]$saved.LeftMarginMm }
+                if ($profileNs -ne 'INT' -and !$PSBoundParameters.ContainsKey('BoxLeftMarginMm') -and $null -ne $saved.LeftMarginMm) { $BoxLeftMarginMm = [decimal]$saved.LeftMarginMm }
+                if ($profileNs -ne 'INT' -and !$PSBoundParameters.ContainsKey('BoxQrOffsetXMm') -and $null -ne $saved.QrOffsetXMm) { $BoxQrOffsetXMm = [decimal]$saved.QrOffsetXMm }
+                if ($profileNs -ne 'INT' -and !$PSBoundParameters.ContainsKey('BoxQrOffsetYMm') -and $null -ne $saved.QrOffsetYMm) { $BoxQrOffsetYMm = [decimal]$saved.QrOffsetYMm }
+            }
+        } catch {
+            # Abaikan profil JSON yang rusak; pakai parameter bawaan.
+        }
+    }
     $state = 'UNKNOWN'
     # Stiker box di kertas polos: seluruh template JPG (templates\inner-1p.jpg, dst.) dicetak, lalu
     # QR ditempel di kotak kosong template. Desain (mm): Inner 75 x 75 (QR kiri bawah),
@@ -110,7 +134,10 @@ try {
             foreach ($item in $job.pages) { $matrices.Add([string[]]$item.rows) }
             if ($ArgoxRaw) {
                 $ids = [string[]]@($job.pages | ForEach-Object { [string]$_.id })
-                $data = [ArgoxPplb]::BuildTemplate($imagePath, $ids, $matrices.ToArray(),
+                $captions = [string[]]@($job.pages | ForEach-Object {
+                    if ($_.caption) { [string]$_.caption } else { [ArgoxPplb]::FormatCaption([string]$_.id) }
+                })
+                $data = [ArgoxPplb]::BuildTemplate($imagePath, $ids, $captions, $matrices.ToArray(),
                     $template.Width, $template.Height, $qrLeft, $qrTop, $template.QrSize,
                     $template.Rotate, $template.Columns, $template.ColumnGap, $boxLeft, $rowGap)
                 [ArgoxPplb]::Send($PrinterName, $document.DocumentName, $data)
@@ -157,12 +184,14 @@ try {
         }
         if ($ArgoxRaw) {
             $ids = [System.Collections.Generic.List[string]]::new()
+            $captions = [System.Collections.Generic.List[string]]::new()
             $matrices = [System.Collections.Generic.List[string[]]]::new()
             foreach ($item in $job.pages) {
                 $ids.Add([string]$item.id)
+                $captions.Add($(if ($item.caption) { [string]$item.caption } else { [ArgoxPplb]::FormatCaption([string]$item.id) }))
                 $matrices.Add([string[]]$item.rows)
             }
-            $data = [ArgoxPplb]::Build($ids.ToArray(), $matrices.ToArray(), $MediaWidthMm,
+            $data = [ArgoxPplb]::Build($ids.ToArray(), $captions.ToArray(), $matrices.ToArray(), $MediaWidthMm,
                 $WidthMm, $HeightMm, $GapMm, $VerticalGapMm, $LeftMarginMm, $Columns)
             [ArgoxPplb]::Send($PrinterName, $document.DocumentName, $data)
             $state = 'SPOOLED'

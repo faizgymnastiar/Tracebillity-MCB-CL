@@ -10,19 +10,33 @@ public sealed class UsbPrintController(IConfigService config, IAccountService ac
     UsbPrintService printer, IConfiguration configuration) : BaseApiController(config, accounts, options)
 {
     public sealed record ReportInput(string? State);
+    public sealed record ClaimNextInput(string? Roll);
+
+    private static readonly string[] ManagePermissions =
+    [
+        PermissionCatalog.PrintManage,
+        PermissionCatalog.ProductionManage,
+    ];
+
+    private static readonly string[] ReadPermissions =
+    [
+        PermissionCatalog.PrintManage,
+        PermissionCatalog.ProductionManage,
+        PermissionCatalog.HistoryRead,
+    ];
 
     [HttpGet]
     public IActionResult Status(string jobId)
     {
-        RequireCaller(PermissionCatalog.PrintManage, PermissionCatalog.HistoryRead);
+        RequireCaller(ReadPermissions);
         return Ok(printer.Status(jobId));
     }
 
     [HttpPost("claim")]
     public IActionResult Claim(string jobId)
     {
-        var caller = RequireCaller(PermissionCatalog.PrintManage);
-        if (!configuration.GetValue<bool>("Trace:UsbPrint:Enabled"))
+        var caller = RequireCaller(ManagePermissions);
+        if (!configuration.GetValue("Trace:UsbPrint:Enabled", true))
             throw FoundationErrors.Conflict("USB_DISABLED", "Cetak USB belum diaktifkan. Gunakan NiceLabel.");
         return Ok(printer.Claim(jobId, caller.AccountId));
     }
@@ -30,7 +44,30 @@ public sealed class UsbPrintController(IConfigService config, IAccountService ac
     [HttpPost("report")]
     public IActionResult Report(string jobId, ReportInput input)
     {
-        var caller = RequireCaller(PermissionCatalog.PrintManage);
+        var caller = RequireCaller(ManagePermissions);
         return Ok(printer.Report(jobId, caller.AccountId, input.State ?? ""));
+    }
+
+    [HttpPost("cancel")]
+    public IActionResult Cancel(string jobId)
+    {
+        var caller = RequireCaller(ManagePermissions);
+        return Ok(printer.CancelPending(jobId, caller.AccountId));
+    }
+
+    [HttpGet("/api/v1/labels/usb-queue")]
+    public IActionResult Queue([FromQuery] string? roll)
+    {
+        RequireCaller(ReadPermissions);
+        return Ok(printer.QueueSummary(roll));
+    }
+
+    [HttpPost("/api/v1/labels/usb-queue/claim-next")]
+    public IActionResult ClaimNext([FromBody] ClaimNextInput input)
+    {
+        var caller = RequireCaller(ManagePermissions);
+        if (!configuration.GetValue("Trace:UsbPrint:Enabled", true))
+            throw FoundationErrors.Conflict("USB_DISABLED", "Cetak USB belum diaktifkan. Gunakan NiceLabel.");
+        return Ok(printer.ClaimNext(input.Roll, caller.AccountId));
     }
 }

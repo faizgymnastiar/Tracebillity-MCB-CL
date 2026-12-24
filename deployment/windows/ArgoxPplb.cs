@@ -1,5 +1,9 @@
 using System;
 using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -12,102 +16,219 @@ public static class ArgoxPplb
     /// <summary>Batas terang (0-255) di bawahnya piksel template dicetak hitam. Lebih rendah = huruf putih di blok hitam lebih tebal.</summary>
     public static int DarkThreshold = 100;
 
+    public static string FormatCaption(string idOrPayload)
+    {
+        if (string.IsNullOrEmpty(idOrPayload)) return string.Empty;
+        string trimmed = idOrPayload.Trim().ToUpperInvariant();
+        Match box = Regex.Match(trimmed, @"^(?:INNER|OUTER)[:\-][1-9][0-9]?P[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$");
+        if (box.Success)
+            return box.Groups[1].Value + "-" + box.Groups[2].Value + " \u2022 " + box.Groups[3].Value;
+        Match unit = Regex.Match(trimmed, @"^(?:INT|NG)[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$");
+        if (unit.Success)
+            return unit.Groups[1].Value + "-" + unit.Groups[2].Value + " \u2022 " + unit.Groups[3].Value;
+        return idOrPayload;
+    }
+
     public static byte[] Build(string[] ids, string[][] matrices, double mediaWidth,
         double labelWidth, double labelHeight, double horizontalGap, double verticalGap,
         double leftMargin, int columns)
     {
-        if (ids.Length == 0 || ids.Length != matrices.Length)
+        return BuildInt(ids, null, matrices, mediaWidth, labelWidth, labelHeight,
+            horizontalGap, verticalGap, leftMargin, columns, 0, ids != null ? ids.Length : 0);
+    }
+
+    public static byte[] Build(string[] ids, string[] captions, string[][] matrices, double mediaWidth,
+        double labelWidth, double labelHeight, double horizontalGap, double verticalGap,
+        double leftMargin, int columns)
+    {
+        return BuildInt(ids, captions, matrices, mediaWidth, labelWidth, labelHeight,
+            horizontalGap, verticalGap, leftMargin, columns, 0, ids != null ? ids.Length : 0);
+    }
+
+    public static void SendIntBatched(string printer, string docPrefix, string[] ids, string[] captions,
+        string[][] matrices, double mediaWidth, double labelWidth, double labelHeight,
+        double horizontalGap, double verticalGap, double leftMargin, int columns,
+        int rowsPerChunk, Action<int, int> onProgress)
+    {
+        if (ids == null || matrices == null || ids.Length == 0 || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
+        if (rowsPerChunk < 1) rowsPerChunk = 25;
+
+        int itemsPerChunk = rowsPerChunk * Math.Max(1, columns);
+        int total = ids.Length;
+        int chunkIndex = 0;
+        for (int start = 0; start < total; start += itemsPerChunk)
+        {
+            int count = Math.Min(itemsPerChunk, total - start);
+            chunkIndex++;
+            byte[] data = BuildInt(ids, captions, matrices, mediaWidth, labelWidth, labelHeight,
+                horizontalGap, verticalGap, leftMargin, columns, start, count);
+            Send(printer, docPrefix + " #" + chunkIndex, data);
+            if (onProgress != null) onProgress(start + count, total);
+        }
+    }
+
+    private static byte[] BuildInt(string[] ids, string[] captions, string[][] matrices, double mediaWidth,
+        double labelWidth, double labelHeight, double horizontalGap, double verticalGap,
+        double leftMargin, int columns, int startIndex, int count)
+    {
+        if (ids == null || matrices == null || count <= 0 || startIndex + count > ids.Length || ids.Length != matrices.Length)
+            throw new ArgumentException("Daftar label USB tidak lengkap.");
+        if (columns < 1) throw new ArgumentException("Jumlah kolom tidak valid.");
+
+        int widthDots = Dots(mediaWidth);
+        int heightDots = Dots(labelHeight);
+        int labelWDots = Dots(labelWidth);
+        int gapDots = Dots(horizontalGap);
+        int leftDots = Dots(leftMargin);
 
         using (var stream = new MemoryStream())
         {
-            Write(stream, "\nq" + Dots(mediaWidth) + "\nQ" + Dots(labelHeight) + "," + Dots(verticalGap) + "\nZT\n");
-            for (int index = 0; index < ids.Length; index++)
+            Write(stream, "\nq" + widthDots + "\nQ" + heightDots + "," + Dots(verticalGap) + "\nZT\n");
+            for (int offset = 0; offset < count; offset += columns)
             {
-                int column = index % columns;
-                if (column == 0) Write(stream, "N\n");
-                if (!Regex.IsMatch(ids[index], @"\A(INT|NG)-(?:\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
-                    throw new ArgumentException("ID label tidak valid.");
-
-                string[] matrix = matrices[index];
-                double qrWidth = Math.Min(labelHeight * 0.88, labelWidth * 0.45);
-                int cell = matrix.Length > 0 ? (int)(Dots(qrWidth) / matrix.Length) : 0;
-                if (cell < 2) throw new ArgumentException("Matriks QR terlalu besar untuk stiker.");
-                int side = matrix.Length * cell;
-                int rowBytes = (side + 7) / 8;
-                byte[] raster = new byte[rowBytes * side];
-                for (int y = 0; y < side; y++)
+                int take = Math.Min(columns, count - offset);
+                bool[,] canvas = new bool[heightDots, widthDots];
+                for (int col = 0; col < take; col++)
                 {
-                    string row = matrix[y / cell];
-                    if (row.Length != matrix.Length) throw new ArgumentException("Matriks QR harus persegi.");
-                    for (int x = 0; x < rowBytes * 8; x++)
-                    {
-                        if (x >= side || row[x / cell] == '0')
-                            raster[y * rowBytes + x / 8] |= (byte)(128 >> (x % 8));
-                    }
+                    int idx = startIndex + offset + col;
+                    if (!Regex.IsMatch(ids[idx], @"\A(INT|NG)-(?:\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+                        throw new ArgumentException("ID label tidak valid: " + ids[idx]);
+
+                    string[] matrix = matrices[idx];
+                    int cellLeft = leftDots + col * (labelWDots + gapDots);
+                    int qrBoxSize = Math.Min(Dots(labelHeight * 0.65), Dots(labelWidth * 0.80));
+                    int cell = matrix.Length > 0 ? qrBoxSize / matrix.Length : 0;
+                    if (cell < 2) throw new ArgumentException("Matriks QR terlalu besar untuk stiker 20x10mm.");
+                    int side = matrix.Length * cell;
+                    int qrX = cellLeft + Math.Max(0, (labelWDots - side) / 2);
+                    int qrY = Math.Max(2, Dots(0.4));
+                    StampQrExact(canvas, matrix, qrX, qrY, cell);
+
+                    string caption = (captions != null && idx < captions.Length && !string.IsNullOrEmpty(captions[idx]))
+                        ? captions[idx]
+                        : FormatCaption(ids[idx]);
+                    int capTop = qrY + side + Dots(0.25);
+                    int capHeight = Math.Max(14, heightDots - capTop - 2);
+                    int capWidth = Math.Max(24, labelWDots - 6);
+                    StampCaption(canvas, caption, cellLeft + labelWDots / 2, capTop, capWidth, capHeight, 5.2f);
                 }
 
-                double labelLeft = leftMargin + column * (labelWidth + horizontalGap);
-                int xQr = Dots(labelLeft) + (Dots(qrWidth) - side) / 2;
-                int yQr = (Dots(labelHeight) - side) / 2;
-                Write(stream, "GW" + xQr + "," + yQr + "," + rowBytes + "," + side + ",");
-                stream.Write(raster, 0, raster.Length);
-                int textX = Dots(labelLeft + qrWidth + 0.3);
-                int textY = (Dots(labelHeight) - 16) / 2;
-                Write(stream, "\nA" + textX + "," + textY + ",0,1,1,1,N,\"" + ids[index] + "\"\n");
-                if (column == columns - 1 || index == ids.Length - 1) Write(stream, "P1\n");
+                WriteRasterRow(stream, canvas);
             }
             return stream.ToArray();
         }
     }
 
-    /// <summary>
-    /// Stiker box INNER/OUTER di kertas polos: seluruh gambar template (JPG) dicetak, lalu QR
-    /// ditempel di kotak kosong template. designWidth x designHeight = ukuran desain (mm);
-    /// rotate = desain diputar 90 derajat searah jarum jam agar pas di stiker berdiri; columns
-    /// = jumlah stiker berdampingan per baris gulungan (sisa slot di baris terakhir dibiarkan kosong).
-    /// </summary>
     public static byte[] BuildTemplate(string imagePath, string[] ids, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
         bool rotate, int columns, double columnGap, double leftMargin, double verticalGap)
     {
-        if (ids.Length == 0 || ids.Length != matrices.Length)
+        return BuildTemplate(imagePath, ids, null, matrices, designWidth, designHeight,
+            qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap,
+            0, ids != null ? ids.Length : 0);
+    }
+
+    public static byte[] BuildTemplate(string imagePath, string[] ids, string[] captions, string[][] matrices,
+        double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap)
+    {
+        return BuildTemplate(imagePath, ids, captions, matrices, designWidth, designHeight,
+            qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap,
+            0, ids != null ? ids.Length : 0);
+    }
+
+    public static void SendTemplateBatched(string printer, string docPrefix, string imagePath,
+        string[] ids, string[] captions, string[][] matrices,
+        double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap,
+        int rowsPerChunk, Action<int, int> onProgress)
+    {
+        if (ids == null || matrices == null || ids.Length == 0 || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
-        foreach (var id in ids)
+        foreach (string id in ids)
+        {
             if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
-                throw new ArgumentException("ID label box tidak valid.");
+                throw new ArgumentException("ID label box tidak valid: " + id);
+        }
+
+        if (rowsPerChunk < 1) rowsPerChunk = 25;
+        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));
+        int itemsPerChunk = rowsPerChunk * Math.Max(1, columns);
+        int total = ids.Length;
+        int chunkIndex = 0;
+
+        for (int start = 0; start < total; start += itemsPerChunk)
+        {
+            int count = Math.Min(itemsPerChunk, total - start);
+            chunkIndex++;
+            byte[] data = BuildTemplateFromDesign(design, captions, matrices,
+                qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap, start, count);
+            Send(printer, docPrefix + " #" + chunkIndex, data);
+            if (onProgress != null) onProgress(start + count, total);
+        }
+    }
+
+    private static byte[] BuildTemplate(string imagePath, string[] ids, string[] captions, string[][] matrices,
+        double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap,
+        int startIndex, int count)
+    {
+        if (ids == null || matrices == null || count <= 0 || startIndex + count > ids.Length || ids.Length != matrices.Length)
+            throw new ArgumentException("Daftar label USB tidak lengkap.");
+        for (int i = startIndex; i < startIndex + count; i++)
+        {
+            if (!Regex.IsMatch(ids[i], @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+                throw new ArgumentException("ID label box tidak valid: " + ids[i]);
+        }
 
         bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));
-        int rowCount = (ids.Length + columns - 1) / columns;
+        return BuildTemplateFromDesign(design, captions, matrices,
+            qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap, startIndex, count);
+    }
+
+    private static byte[] BuildTemplateFromDesign(bool[,] design, string[] captions, string[][] matrices,
+        double qrLeft, double qrTop, double qrSize,
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap,
+        int startIndex, int count)
+    {
         using (var stream = new MemoryStream())
         {
+            int rowCount = (count + columns - 1) / columns;
             for (int row = 0; row < rowCount; row++)
             {
-                int take = Math.Min(columns, ids.Length - row * columns);
-                var rowMatrices = new string[take][];
-                Array.Copy(matrices, row * columns, rowMatrices, 0, take);
-                bool[,] canvas = ComposeRow(design, rowMatrices, qrLeft, qrTop, qrSize,
+                int offset = row * columns;
+                int take = Math.Min(columns, count - offset);
+                string[][] rowMatrices = new string[take][];
+                string[] rowCaptions = new string[take];
+                for (int i = 0; i < take; i++)
+                {
+                    int idx = startIndex + offset + i;
+                    rowMatrices[i] = matrices[idx];
+                    if (captions != null && idx < captions.Length && !string.IsNullOrEmpty(captions[idx]))
+                        rowCaptions[i] = captions[idx];
+                }
+
+                bool[,] canvas = ComposeRow(design, rowMatrices, rowCaptions, qrLeft, qrTop, qrSize,
                     rotate, columns, columnGap, leftMargin);
                 int height = canvas.GetLength(0), width = canvas.GetLength(1);
                 if (row == 0)
                     Write(stream, "\nq" + width + "\nQ" + height + "," + Dots(verticalGap) + "\nZT\n");
-                int rowBytes = (width + 7) / 8;
-                byte[] raster = new byte[rowBytes * height];
-                for (int y = 0; y < height; y++)
-                    for (int x = 0; x < rowBytes * 8; x++)
-                        if (x >= width || !canvas[y, x])
-                            raster[y * rowBytes + x / 8] |= (byte)(128 >> (x % 8));
-                Write(stream, "N\nGW0,0," + rowBytes + "," + height + ",");
-                stream.Write(raster, 0, raster.Length);
-                Write(stream, "\nP1\n");
+                WriteRasterRow(stream, canvas);
             }
             return stream.ToArray();
         }
     }
 
-    /// <summary>Satu baris gulungan: tiap label = desain + QR (opsional diputar), disusun per kolom.</summary>
+    /// <summary>Satu baris gulungan: tiap label = desain + QR + caption (opsional diputar), disusun per kolom.</summary>
     public static bool[,] ComposeRow(bool[,] design, string[][] rowMatrices, double qrLeft, double qrTop,
         double qrSize, bool rotate, int columns, double columnGap, double leftMargin)
+    {
+        return ComposeRow(design, rowMatrices, null, qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin);
+    }
+
+    public static bool[,] ComposeRow(bool[,] design, string[][] rowMatrices, string[] rowCaptions,
+        double qrLeft, double qrTop, double qrSize, bool rotate, int columns, double columnGap, double leftMargin)
     {
         int designH = design.GetLength(0), designW = design.GetLength(1);
         if (Dots(qrLeft) < 0 || Dots(qrTop) < 0 || Dots(qrLeft + qrSize) > designW || Dots(qrTop + qrSize) > designH)
@@ -120,6 +241,15 @@ public static class ArgoxPplb
         {
             var label = (bool[,])design.Clone();
             StampQr(label, rowMatrices[i], Dots(qrLeft), Dots(qrTop), Dots(qrSize));
+            if (rowCaptions != null && i < rowCaptions.Length && !string.IsNullOrEmpty(rowCaptions[i]))
+            {
+                int centerX = Dots(qrLeft + qrSize / 2.0);
+                int capTop = Dots(qrTop + qrSize + 0.2);
+                int maxW = Dots(qrSize + 8.0);
+                int capH = Math.Min(Dots(2.2), Math.Max(12, designH - capTop - 2));
+                if (capH >= 12)
+                    StampCaption(label, rowCaptions[i], centerX, capTop, maxW, capH, 5.4f);
+            }
             int offsetX = left + i * (stickerW + gap);
             for (int y = 0; y < designH; y++)
                 for (int x = 0; x < designW; x++)
@@ -133,6 +263,84 @@ public static class ArgoxPplb
         return canvas;
     }
 
+    public static byte[] BuildTestRow(string roll, string templateDir, double leftMarginMm, double verticalGapMm,
+        double qrOffsetXMm, double qrOffsetYMm)
+    {
+        string normalized = (roll ?? string.Empty).Trim().ToUpperInvariant();
+        if (normalized == "NG") normalized = "INT";
+
+        string[] sampleMatrix = new string[]
+        {
+            "111111101010101111111",
+            "100000100101001000001",
+            "101110101100101011101",
+            "101110100011001011101",
+            "101110101010101011101",
+            "100000100101001000001",
+            "111111101010101111111",
+            "000000001100100000000",
+            "101101110011011011011",
+            "010010001100100100100",
+            "110110110101101101101",
+            "001001001010010010010",
+            "101011101101101011011",
+            "000000001010010101010",
+            "111111100110101010101",
+            "100000101001011101010",
+            "101110101101100010101",
+            "101110100110011011011",
+            "101110101010101010101",
+            "100000100101010101010",
+            "111111101101101101101"
+        };
+
+        if (normalized == "INT")
+        {
+            string[] ids = new string[] { "INT-261224-B01-0001", "INT-261224-B01-0002", "INT-261224-B01-0003", "INT-261224-B01-0004" };
+            string[] captions = new string[] { "261224-B01 \u2022 0001", "261224-B01 \u2022 0002", "261224-B01 \u2022 0003", "261224-B01 \u2022 0004" };
+            string[][] mats = new string[][] { sampleMatrix, sampleMatrix, sampleMatrix, sampleMatrix };
+            return Build(ids, captions, mats, 95.0, 20.0, 10.0, 3.0, verticalGapMm, leftMarginMm, 4);
+        }
+
+        if (normalized == "INNER")
+        {
+            string img = Path.Combine(templateDir, "inner-3p.jpg");
+            if (!File.Exists(img)) img = Path.Combine(templateDir, "inner-1p.jpg");
+            string[] ids = new string[] { "INNER-3P-261224-B01-0001" };
+            string[] captions = new string[] { "261224-B01 \u2022 0001" };
+            string[][] mats = new string[][] { sampleMatrix };
+            return BuildTemplate(img, ids, captions, mats, 75.0, 75.0,
+                6.0 + qrOffsetXMm, 58.6 + qrOffsetYMm, 11.8, false, 1, 0.0, leftMarginMm, verticalGapMm);
+        }
+
+        if (normalized == "OUTER")
+        {
+            string img = Path.Combine(templateDir, "outer-3p.jpg");
+            if (!File.Exists(img)) img = Path.Combine(templateDir, "outer-1p.jpg");
+            string[] ids = new string[] { "OUTER-3P-261224-B01-0001", "OUTER-3P-261224-B01-0002" };
+            string[] captions = new string[] { "261224-B01 \u2022 0001", "261224-B01 \u2022 0002" };
+            string[][] mats = new string[][] { sampleMatrix, sampleMatrix };
+            return BuildTemplate(img, ids, captions, mats, 130.0, 50.0,
+                66.0 + qrOffsetXMm, 37.5 + qrOffsetYMm, 8.6, true, 2, 5.0, leftMarginMm, verticalGapMm);
+        }
+
+        throw new ArgumentException("Jenis roll tes tidak dikenal: " + roll);
+    }
+
+    private static void WriteRasterRow(MemoryStream stream, bool[,] canvas)
+    {
+        int height = canvas.GetLength(0), width = canvas.GetLength(1);
+        int rowBytes = (width + 7) / 8;
+        byte[] raster = new byte[rowBytes * height];
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < rowBytes * 8; x++)
+                if (x >= width || !canvas[y, x])
+                    raster[y * rowBytes + x / 8] |= (byte)(128 >> (x % 8));
+        Write(stream, "N\nGW0,0," + rowBytes + "," + height + ",");
+        stream.Write(raster, 0, raster.Length);
+        Write(stream, "\nP1\n");
+    }
+
     /// <summary>
     /// Skala JPG ke ukuran stiker (titik printer) dan ubah ke hitam-putih. Tanda merah pada
     /// template (kotak posisi QR) dianggap putih agar tidak ikut tercetak.
@@ -140,27 +348,25 @@ public static class ArgoxPplb
     public static bool[,] LoadTemplate(string imagePath, int width, int height)
     {
         var dark = new bool[height, width];
-        using (var source = new System.Drawing.Bitmap(imagePath))
-        using (var scaled = new System.Drawing.Bitmap(width, height))
+        using (var source = new Bitmap(imagePath))
+        using (var scaled = new Bitmap(width, height))
         {
-            using (var g = System.Drawing.Graphics.FromImage(scaled))
+            using (var g = Graphics.FromImage(scaled))
             {
-                g.Clear(System.Drawing.Color.White);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.Clear(Color.White);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.DrawImage(source, 0, 0, width, height);
             }
             var lum = new int[height, width];
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                 {
-                    var c = scaled.GetPixel(x, y);
+                    Color c = scaled.GetPixel(x, y);
                     bool reddish = c.R > 150 && c.R - Math.Max(c.G, c.B) > 60;
                     lum[y, x] = reddish ? 255 : (c.R * 299 + c.G * 587 + c.B * 114) / 1000;
                     dark[y, x] = lum[y, x] < 150;
                 }
 
-            // Piksel abu-abu (tepi huruf) yang dikelilingi blok hitam = tepi huruf PUTIH di atas hitam:
-            // jadikan putih supaya teks header tabel tidak menipis. Tepi huruf hitam di atas putih tetap hitam.
             var sum = new int[height + 1, width + 1];
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
@@ -199,14 +405,101 @@ public static class ArgoxPplb
             }
     }
 
-    /// <summary>Kanvas hitam-putih â†’ Bitmap, untuk jalur cetak lewat driver Windows.</summary>
-    public static System.Drawing.Bitmap ToBitmap(bool[,] dark)
+    private static void StampQrExact(bool[,] dark, string[] matrix, int left, int top, int cell)
+    {
+        int side = matrix.Length * cell;
+        int maxH = dark.GetLength(0), maxW = dark.GetLength(1);
+        for (int y = 0; y < side; y++)
+        {
+            int py = top + y;
+            if (py < 0 || py >= maxH) continue;
+            string row = matrix[y / cell];
+            if (row.Length != matrix.Length) throw new ArgumentException("Matriks QR harus persegi.");
+            for (int x = 0; x < side; x++)
+            {
+                int px = left + x;
+                if (px >= 0 && px < maxW)
+                    dark[py, px] = row[x / cell] == '1';
+            }
+        }
+    }
+
+    private static void StampCaption(bool[,] dark, string text, int centerX, int topY, int maxWidth, int boxHeight, float fontPt)
+    {
+        if (string.IsNullOrEmpty(text) || maxWidth < 16 || boxHeight < 10) return;
+        int canvasH = dark.GetLength(0), canvasW = dark.GetLength(1);
+        int leftX = centerX - maxWidth / 2;
+        if (leftX < 0) leftX = 0;
+        if (leftX + maxWidth > canvasW) maxWidth = canvasW - leftX;
+        if (topY < 0) topY = 0;
+        if (topY + boxHeight > canvasH) boxHeight = canvasH - topY;
+        if (maxWidth < 8 || boxHeight < 8) return;
+
+        using (var bmp = new Bitmap(maxWidth, boxHeight, PixelFormat.Format24bppRgb))
+        {
+            bmp.SetResolution(300f, 300f);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.White);
+                g.TextRenderingHint = TextRenderingHint.SingleBitPerPixelGridFit;
+                using (var fmt = new StringFormat())
+                {
+                    fmt.Alignment = StringAlignment.Center;
+                    fmt.LineAlignment = StringAlignment.Center;
+                    fmt.FormatFlags = StringFormatFlags.NoWrap;
+                    float size = fontPt;
+                    Font font = new Font("Consolas", size, FontStyle.Bold, GraphicsUnit.Point);
+                    try
+                    {
+                        SizeF measured = g.MeasureString(text, font);
+                        if (measured.Width > maxWidth - 4 && measured.Width > 1f)
+                        {
+                            float scaledSize = Math.Max(3.6f, size * (maxWidth - 4) / measured.Width);
+                            font.Dispose();
+                            font = new Font("Consolas", scaledSize, FontStyle.Bold, GraphicsUnit.Point);
+                        }
+                        g.DrawString(text, font, Brushes.Black, new RectangleF(0, 0, maxWidth, boxHeight), fmt);
+                    }
+                    finally
+                    {
+                        font.Dispose();
+                    }
+                }
+            }
+
+            BitmapData data = bmp.LockBits(new Rectangle(0, 0, maxWidth, boxHeight), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try
+            {
+                int stride = data.Stride;
+                byte[] buf = new byte[stride * boxHeight];
+                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                for (int y = 0; y < boxHeight; y++)
+                {
+                    int rowOffset = y * stride;
+                    int py = topY + y;
+                    for (int x = 0; x < maxWidth; x++)
+                    {
+                        int p = rowOffset + x * 3;
+                        int lum = (buf[p + 2] * 299 + buf[p + 1] * 587 + buf[p] * 114) / 1000;
+                        dark[py, leftX + x] = lum < 170;
+                    }
+                }
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+        }
+    }
+
+    /// <summary>Kanvas hitam-putih -> Bitmap, untuk jalur cetak lewat driver Windows.</summary>
+    public static Bitmap ToBitmap(bool[,] dark)
     {
         int height = dark.GetLength(0), width = dark.GetLength(1);
-        var bitmap = new System.Drawing.Bitmap(width, height);
+        var bitmap = new Bitmap(width, height);
         for (int y = 0; y < height; y++)
             for (int x = 0; x < width; x++)
-                bitmap.SetPixel(x, y, dark[y, x] ? System.Drawing.Color.Black : System.Drawing.Color.White);
+                bitmap.SetPixel(x, y, dark[y, x] ? Color.Black : Color.White);
         bitmap.SetResolution((float)(DotsPerMm * 25.4), (float)(DotsPerMm * 25.4));
         return bitmap;
     }

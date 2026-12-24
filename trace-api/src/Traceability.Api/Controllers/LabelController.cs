@@ -50,7 +50,7 @@ public sealed class LabelController : BaseApiController
     {
         RequireCaller(ReadPermissions);
         var summary = _labels.GetSummary(@namespace);
-        summary.UsbPrintEnabled = _configuration.GetValue<bool>("Trace:UsbPrint:Enabled");
+        summary.UsbPrintEnabled = _configuration.GetValue("Trace:UsbPrint:Enabled", true);
         return Ok(summary);
     }
 
@@ -166,7 +166,7 @@ public sealed class LabelController : BaseApiController
     {
         var caller = RequireCaller(ManagePermissions);
         if (PrintChannel.Normalize(input.Channel) == PrintChannel.DirectPrinter &&
-            !_configuration.GetValue<bool>("Trace:UsbPrint:Enabled"))
+            !_configuration.GetValue("Trace:UsbPrint:Enabled", true))
             throw FoundationErrors.Conflict("USB_DISABLED", "Cetak USB belum diaktifkan. Gunakan NiceLabel.");
         return Ok(_labels.CreatePrintJob(caller, input));
     }

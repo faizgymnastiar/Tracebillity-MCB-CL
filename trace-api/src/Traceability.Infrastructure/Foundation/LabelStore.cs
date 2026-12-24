@@ -410,11 +410,22 @@ public sealed class LabelStore
                 ("@requested", job.RequestedAtUtc), ("@filename", job.ExportFilename),
                 ("@note", job.Note), ("@key", job.IdempotencyKey));
 
-            foreach (var labelId in job.LabelIds)
+            const int chunkSize = 250;
+            for (var i = 0; i < job.LabelIds.Count; i += chunkSize)
             {
+                var count = Math.Min(chunkSize, job.LabelIds.Count - i);
+                var values = new List<string>(count);
+                var args = new List<(string, object?)>(count + 1) { ("@jobId", job.Id) };
+                for (var j = 0; j < count; j++)
+                {
+                    var paramName = $"@l{j}";
+                    values.Add($"(@jobId, {paramName}, 'PENDING')");
+                    args.Add((paramName, job.LabelIds[i + j]));
+                }
+
                 Sql.Execute(connection,
-                    "INSERT INTO print_job_labels (job_id, label_id, result) VALUES (@jobId, @labelId, 'PENDING');",
-                    ("@jobId", job.Id), ("@labelId", labelId));
+                    $"INSERT INTO print_job_labels (job_id, label_id, result) VALUES {string.Join(", ", values)};",
+                    args.ToArray());
             }
 
             transaction.Commit();
@@ -446,6 +457,17 @@ public sealed class LabelStore
         using var connection = _db.OpenConnection();
         return Sql.ReadOne(connection,
             $"{JobSelect} WHERE idempotency_key = @key;", MapJob, ("@key", idempotencyKey));
+    }
+
+    public PrintJobRecord? FindPendingDirectJobForBatch(string batchId)
+    {
+        using var connection = _db.OpenConnection();
+        return Sql.ReadOne(connection,
+            $"{JobSelect} WHERE batch_id = @batchId AND channel = 'DIRECT_PRINTER' AND status = 'EXPORTED' " +
+            "AND NOT EXISTS (SELECT 1 FROM usb_print_dispatch d WHERE d.job_id = print_jobs.id) " +
+            "AND quantity = (SELECT quantity FROM label_batches WHERE id = @batchId) " +
+            "ORDER BY requested_at_utc DESC LIMIT 1;",
+            MapJob, ("@batchId", batchId));
     }
 
     public (List<PrintJobRecord> Items, int Total) QueryJobs(

@@ -46,7 +46,7 @@ services:
       # batas ini masuk Tahan QC dan diblokir dari packing sampai disposisi QC.
       Trace__Ng__MaxAttempts: ${TRACE_NG_MAX_ATTEMPTS:-3}
       Trace__Ng__SerialPattern: ${TRACE_NG_SERIAL_PATTERN:-}
-      Trace__UsbPrint__Enabled: ${TRACE_USB_PRINT_ENABLED:-false}
+      Trace__UsbPrint__Enabled: ${TRACE_USB_PRINT_ENABLED:-true}
     depends_on:
       postgres:
         condition: service_healthy
