@@ -48,6 +48,7 @@ public sealed class NgWorkflowService : INgWorkflowService
     public NgWorkspaceSummaryDto GetSummary(CallerPrincipal caller, string? stationCode = null)
     {
         if (!caller.HasAnyStationPermission()
+            && !caller.CanRecordNg()
             && !caller.CanRecordRepair()
             && !caller.Has(PermissionCatalog.ScanUnit)
             && !caller.Has(PermissionCatalog.HistoryRead))
@@ -267,11 +268,15 @@ public sealed class NgWorkflowService : INgWorkflowService
     }
 
     // -----------------------------------------------------------------------
-    // NG di Station
+    // Pos Scan NG (Terpisah dari Station OK)
     // -----------------------------------------------------------------------
 
     public RecordNgResultDto RecordNg(CallerPrincipal caller, RecordNgInput input)
     {
+        if (!caller.CanRecordNg())
+        {
+            throw FoundationErrors.Forbidden(PermissionCatalog.NgRecord);
+        }
         var context = RequireContext(caller);
 
         var key = NormalizeKey(input.IdempotencyKey);
@@ -280,15 +285,12 @@ public sealed class NgWorkflowService : INgWorkflowService
 
         var labelId = NormalizeLabel(input.Label);
         var station = ResolveStation(context, input.StationCode, input.DefectId, out var defect);
-        if (!caller.CanOperateStation(station.Code))
-        {
-            throw FoundationErrors.Forbidden(PermissionCatalog.StationPermission(station.Code));
-        }
 
         var stages = ActiveStages(context.FamilyCode);
         var index = stages.FindIndex(s => string.Equals(s.Code, station.Code, StringComparison.OrdinalIgnoreCase));
         var isFirstStage = index == 0;
         var firstLabel = stages.Count > 0 ? $"{stages[0].Code} ({stages[0].Name})" : station.Code;
+        var orderedStageCodes = stages.Select(s => s.Code).ToList();
 
         var hash = Hash("NG", labelId, station.Code, defect.Id, note);
 
@@ -336,7 +338,7 @@ public sealed class NgWorkflowService : INgWorkflowService
             WorkOrderClient = context.WorkOrderClient,
         };
 
-        var outcome = _store.RecordStationNg(command, isFirstStage);
+        var outcome = _store.RecordStationNg(command, isFirstStage, orderedStageCodes);
         return BuildNgResult(outcome, labelId);
     }
 

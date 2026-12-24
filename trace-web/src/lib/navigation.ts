@@ -30,16 +30,25 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
         icon: 'print',
         requiredPermission: 'traceability.label',
         apiEndpoint: '/api/v1/labels/batches',
-        description: 'Generate ID Internal, Inner Box, dan Outer Box',
+        description: 'Batch & cetak QR ID Internal, Inner Box, dan Outer Box',
+      },
+      {
+        slug: 'scan-ng',
+        label: 'Pos Scan NG',
+        href: '/modules/traceability/scan-ng',
+        icon: 'warning',
+        requiredPermission: 'ng.record',
+        apiEndpoint: '/api/v1/ng/summary',
+        description: 'Pos terpisah untuk mencatat unit NG yang disisihkan dari line',
       },
       {
         slug: 'repair',
-        label: 'Repair Unit',
+        label: 'Pos Repair',
         href: '/modules/traceability/repair',
         icon: 'refresh',
         requiredPermission: 'repair.record',
         apiEndpoint: '/api/v1/ng/summary',
-        description: 'Catat perbaikan unit NG sebelum kembali uji ulang di station',
+        description: 'Catat perbaikan unit NG sebelum uji ulang di station gagal',
       },
       {
         slug: 'pairing-sn',
@@ -48,7 +57,7 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
         icon: 'check',
         requiredPermission: 'scan.unit',
         apiEndpoint: '/api/v1/ng/summary',
-        description: 'Pasangkan ID Internal yang lulus station dengan Serial Number PLN',
+        description: 'Station akhir pasca Laser QR: pasangkan ID Internal dengan SN PLN',
       },
       {
         slug: 'packing-inner',
@@ -106,9 +115,6 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
 ];
 
 function hasPermission(permissions: string[], required: string): boolean {
-  if (required === 'repair.record') {
-    return permissions.includes('repair.record') || permissions.includes('ng.record');
-  }
   return permissions.includes(required);
 }
 

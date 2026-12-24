@@ -2,7 +2,14 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { callTraceApi } from '@/server/trace-backend';
 import { getTraceSession } from '@/server/session';
-import { BOX_LABEL_TEMPLATES, boxTemplateImage, poleOfPayload, rowWidth, stickerSize } from '@/lib/boxLabelTemplates';
+import {
+  BOX_LABEL_TEMPLATES,
+  boxTemplateImage,
+  formatLabelQrCaption,
+  poleOfPayload,
+  rowWidth,
+  stickerSize,
+} from '@/lib/boxLabelTemplates';
 import { BoxPrintCalibration } from './BoxPrintCalibration';
 import { PrintLabelButton } from './PrintLabelButton';
 import type { LabelBatchDetail, NgLabelInfo } from '@/types';
@@ -149,6 +156,15 @@ export default async function LabelPreviewPage({
                             left: `${box.qrLeft}mm`, top: `${box.qrTop}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
                           }}
                         />
+                        <span
+                          className="box-label-caption"
+                          style={{
+                            left: `${box.qrLeft + box.qrSize / 2}mm`,
+                            top: `${box.qrTop + box.qrSize + 0.3}mm`,
+                          }}
+                        >
+                          {formatLabelQrCaption(item.payload, item.id)}
+                        </span>
                       </div>
                     </div>
                     {!printMode && <figcaption>{item.payload}</figcaption>}
@@ -190,7 +206,7 @@ export default async function LabelPreviewPage({
             <li key={item.id}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img className="label-qr" src={`/api/v1/labels/qr?value=${encodeURIComponent(item.id)}`} alt={`QR ${item.payload}`} />
-              <strong>{item.id}</strong>
+              <strong>{formatLabelQrCaption(item.payload, item.id)}</strong>
             </li>
           ))}
         </ol>)}

@@ -77,7 +77,7 @@ try {
     $jobInfo = Invoke-RestMethod "$base/api/v1/labels/print-jobs/$JobId" -WebSession $authSession
     $batchInfo = Invoke-RestMethod ("$base/api/v1/labels/batches/{0}?labelLimit=0" -f [uri]::EscapeDataString([string]$jobInfo.batchId)) -WebSession $authSession
     $jobKind = ([string]$batchInfo.batch.namespace).ToUpperInvariant()
-    if ($jobKind -ne $loadedRoll) {
+    if ($jobKind -ne $loadedRoll -and !($jobKind -eq 'INT' -and $loadedRoll -eq 'NG')) {
         throw "Job $JobId adalah label $jobKind, tetapi gulungan terpasang $loadedRoll. Ganti gulungan ke $jobKind, jalankan .\Set-ArgoxRoll.ps1 -PrinterName '$PrinterName' -Roll $jobKind, lalu cetak ulang job ini. Job belum diambil, jadi aman dicetak nanti."
     }
     $job = Invoke-RestMethod "$route/claim" -Method Post -WebSession $authSession
@@ -88,9 +88,9 @@ try {
     # Gulungan: Inner 1 stiker 75 x 75 per baris; Outer 2 stiker berdiri 50 x 130 per baris (celah
     # 5 mm), sehingga desain Outer diputar 90 derajat. Nilai harus sama dengan trace-web/src/lib/boxLabelTemplates.ts.
     $boxTemplates = @{
-        INNER = @{ Width = 75.0; Height = 75.0; QrLeft = 6.0; QrTop = 61.5; QrSize = 12.0
+        INNER = @{ Width = 75.0; Height = 75.0; QrLeft = 6.0; QrTop = 58.6; QrSize = 11.8
                    Rotate = $false; Columns = 1; ColumnGap = 0.0; RowGap = 3.0 }
-        OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 66.0; QrTop = 39.7; QrSize = 9.0
+        OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 66.0; QrTop = 37.5; QrSize = 8.6
                    Rotate = $true; Columns = 2; ColumnGap = 5.0; RowGap = 5.0 }
     }
     $template = $boxTemplates[[string]$job.namespace]

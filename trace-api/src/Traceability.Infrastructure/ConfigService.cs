@@ -72,9 +72,11 @@ public sealed class ConfigService : IConfigService
                 }
             }
 
-            if (string.IsNullOrWhiteSpace(state.Config.SnPattern) && !string.IsNullOrWhiteSpace(fallbackSerialPattern))
+            if (string.IsNullOrWhiteSpace(state.Config.SnPattern))
             {
-                state.Config.SnPattern = fallbackSerialPattern.Trim();
+                state.Config.SnPattern = string.IsNullOrWhiteSpace(fallbackSerialPattern)
+                    ? PlnSerialRules.DefaultSnPattern
+                    : fallbackSerialPattern.Trim();
             }
         }
     }

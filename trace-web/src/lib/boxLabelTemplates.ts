@@ -15,10 +15,10 @@ export interface BoxLabelTemplate {
 }
 
 export const BOX_LABEL_TEMPLATES: Record<'INNER' | 'OUTER', BoxLabelTemplate> = {
-  // Gulungan Inner: 1 stiker 75 x 75 mm per baris.
-  INNER: { width: 75, height: 75, qrLeft: 6, qrTop: 61.5, qrSize: 12, rotate: false, columns: 1, columnGap: 0 },
-  // Gulungan Outer: 2 stiker berdiri 50 x 130 mm per baris, celah 5 mm.
-  OUTER: { width: 130, height: 50, qrLeft: 66, qrTop: 39.7, qrSize: 9, rotate: true, columns: 2, columnGap: 5 },
+  // Gulungan Inner: 1 stiker 75 x 75 mm per baris. QR + caption batch tepat di bawah QR.
+  INNER: { width: 75, height: 75, qrLeft: 6, qrTop: 58.6, qrSize: 11.8, rotate: false, columns: 1, columnGap: 0 },
+  // Gulungan Outer: 2 stiker berdiri 50 x 130 mm per baris, celah 5 mm. QR + caption batch tepat di bawah QR.
+  OUTER: { width: 130, height: 50, qrLeft: 66, qrTop: 37.5, qrSize: 8.6, rotate: true, columns: 2, columnGap: 5 },
 };
 
 /** Ukuran fisik satu stiker di gulungan (mm). */
@@ -31,10 +31,20 @@ export function rowWidth(t: BoxLabelTemplate): number {
   return t.columns * stickerSize(t).width + (t.columns - 1) * t.columnGap;
 }
 
-/** Pole yang tertanam di payload (INNER:3P:000001 → "3P"); kosong untuk label lama/NG. */
+/** Pole yang tertanam di payload (INNER:3P:000001 / INNER:3P:261224:B01:0001 → "3P"). */
 export function poleOfPayload(payload: string): string {
-  const match = /^(?:INNER|OUTER)[:-]([1-9][0-9]?P)[:-]\d{6,}$/i.exec(payload.trim());
+  const match = /^(?:INNER|OUTER)[:-]([1-9][0-9]?P)[:-]/i.exec(payload.trim());
   return match ? match[1].toUpperCase() : '';
+}
+
+/** Teks ringkas batch & nomor urut di bawah QR (mis. "261224-B01 • 0001"). */
+export function formatLabelQrCaption(payload: string, fallbackId: string): string {
+  const trimmed = payload.trim().toUpperCase();
+  const box = /^(?:INNER|OUTER):[1-9][0-9]?P:(\d{6}):(B\d{2,3}):(\d{4,})$/.exec(trimmed);
+  if (box) return `${box[1]}-${box[2]} • ${box[3]}`;
+  const unit = /^(?:INT|NG):(\d{6}):(B\d{2,3}):(\d{4,})$/.exec(trimmed);
+  if (unit) return `${unit[1]}-${unit[2]} • ${unit[3]}`;
+  return fallbackId;
 }
 
 export function boxTemplateImage(namespace: string, pole: string): string {

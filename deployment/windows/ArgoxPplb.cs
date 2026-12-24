@@ -26,7 +26,7 @@ public static class ArgoxPplb
             {
                 int column = index % columns;
                 if (column == 0) Write(stream, "N\n");
-                if (!Regex.IsMatch(ids[index], @"\ANG-[0-9]{6,}\z"))
+                if (!Regex.IsMatch(ids[index], @"\A(INT|NG)-(?:\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
                     throw new ArgumentException("ID label tidak valid.");
 
                 string[] matrix = matrices[index];
@@ -74,7 +74,7 @@ public static class ArgoxPplb
         if (ids.Length == 0 || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
         foreach (var id in ids)
-            if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-[0-9]{6,}\z"))
+            if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
                 throw new ArgumentException("ID label box tidak valid.");
 
         bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));

@@ -8,9 +8,9 @@
     Print-NgLabel.ps1 membaca catatan ini dan menolak job yang tidak cocok dengan gulungan,
     sebelum job diambil dari server (job tetap bisa dicetak setelah gulungan diganti).
 
-    NG    : 4 kolom stiker 20 x 10 mm
-    INNER : 1 kolom stiker 75 x 75 mm
-    OUTER : 2 kolom stiker berdiri 50 x 130 mm
+    INT / NG : 4 kolom stiker 20 x 10 mm
+    INNER    : 1 kolom stiker 75 x 75 mm
+    OUTER    : 2 kolom stiker berdiri 50 x 130 mm
 
 .EXAMPLE
     .\Set-ArgoxRoll.ps1 -PrinterName 'Argox X-3200 PPLB' -Roll OUTER
@@ -21,7 +21,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PrinterName,
-    [ValidateSet('NG', 'INNER', 'OUTER')][string]$Roll
+    [ValidateSet('INT', 'NG', 'INNER', 'OUTER')][string]$Roll
 )
 
 $ErrorActionPreference = 'Stop'

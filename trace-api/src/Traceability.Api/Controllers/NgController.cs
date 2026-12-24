@@ -103,20 +103,20 @@ public sealed class NgController : BaseApiController
         return Ok(_service.RecordStationOk(caller, input));
     }
 
-    /// <summary>Catat NG pada satu station inspeksi.</summary>
+    /// <summary>Catat NG pada Pos Scan NG terpisah (izin khusus ng.record).</summary>
     [HttpPost("records/ng")]
     public IActionResult RecordNg([FromBody] RecordNgInput input)
     {
-        var caller = RequireLoggedIn();
+        var caller = RequireCaller(PermissionCatalog.NgRecord);
         AssertContextVersionCurrent(caller);
         return Ok(_service.RecordNg(caller, input));
     }
 
-    /// <summary>Catat repair selesai: tambah satu percobaan, unit kembali ke station gagal terakhir.</summary>
+    /// <summary>Catat repair selesai di Pos Repair (izin khusus repair.record).</summary>
     [HttpPost("records/repair")]
     public IActionResult RecordRepair([FromBody] RecordReworkInput input)
     {
-        var caller = RequireLoggedIn();
+        var caller = RequireCaller(PermissionCatalog.RepairRecord);
         AssertContextVersionCurrent(caller);
         return Ok(_service.RecordRework(caller, input));
     }

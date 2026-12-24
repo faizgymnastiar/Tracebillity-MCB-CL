@@ -55,7 +55,7 @@ public static class DefaultConfig
             OuterCodeFormat = "OUT-{YYYY}{MM}{DD}-{SEQ}",
             ReworkCodeFormat = "RWK-{YYYY}{MM}-{SEQ}",
             SeqPadding = 3,
-            SnPattern = string.Empty,
+            SnPattern = PlnSerialRules.DefaultSnPattern,
             Barcode2DType = "QR_MATRIX",
             Barcode2DSize = 112,
             LabelWidthMm = 100,

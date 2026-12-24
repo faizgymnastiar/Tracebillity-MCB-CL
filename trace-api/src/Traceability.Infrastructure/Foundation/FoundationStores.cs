@@ -371,7 +371,7 @@ public sealed class MasterCatalogStore
     {
         using var connection = _db.OpenConnection();
         return Sql.ReadList(connection,
-            "SELECT id, family_id, COALESCE(pole_id, '') AS pole_id, code, name, status FROM product_skus " +
+            "SELECT id, family_id, COALESCE(pole_id, '') AS pole_id, code, name, COALESCE(pln_code, '') AS pln_code, status FROM product_skus " +
             (includeInactive ? "" : "WHERE status = 'ACTIVE' ") + "ORDER BY code;",
             (reader) => new SkuRecord
             {
@@ -380,6 +380,7 @@ public sealed class MasterCatalogStore
                 PoleId = Sql.Text(reader, "pole_id"),
                 Code = Sql.Text(reader, "code"),
                 Name = Sql.Text(reader, "name"),
+                PlnCode = Sql.Text(reader, "pln_code"),
                 Status = Sql.Text(reader, "status"),
             });
     }
@@ -648,16 +649,47 @@ public sealed class ProductionStore
             ("@excludeId", excludeSessionId), ("@number", number)) > 0;
     }
 
+    public bool BatchTakenOnDate(string productionDate, string batchCode)
+    {
+        using var connection = _db.OpenConnection();
+        return Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM work_orders WHERE production_date = @date AND upper(batch_code) = upper(@batch);",
+            ("@date", productionDate), ("@batch", batchCode)) > 0;
+    }
+
+    public bool HasOverlappingSerialRange(string serialPrefix, long startSeq, long endSeq)
+    {
+        if (string.IsNullOrWhiteSpace(serialPrefix)) return false;
+        using var connection = _db.OpenConnection();
+        return Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM work_orders " +
+            "WHERE upper(serial_prefix) = upper(@prefix) " +
+            "AND start_seq <= @endSeq AND (start_seq + target_qty - 1) >= @startSeq;",
+            ("@prefix", serialPrefix), ("@startSeq", startSeq), ("@endSeq", endSeq)) > 0;
+    }
+
+    public void UpdateWorkOrderBatches(string workOrderId, string? intBatchId, string? innerBatchId, string? outerBatchId)
+    {
+        using var connection = _db.OpenConnection();
+        Sql.Execute(connection,
+            "UPDATE work_orders SET int_batch_id = @intId, inner_batch_id = @innerId, outer_batch_id = @outerId " +
+            "WHERE id = @id;",
+            ("@intId", intBatchId), ("@innerId", innerBatchId), ("@outerId", outerBatchId), ("@id", workOrderId));
+    }
+
     private static void InsertWorkOrderCore(DbConnection connection, string sessionId, WorkOrderRecord workOrder)
     {
         Sql.Execute(connection,
             "INSERT INTO work_orders (id, session_id, number, client, shipping_reference, target_qty, " +
-            "serial_prefix, start_seq, seq_digits, created_at_utc) " +
-            "VALUES (@id, @sessionId, @number, @client, @shipping, @target, @prefix, @startSeq, @digits, @created);",
+            "serial_prefix, start_seq, seq_digits, production_date, batch_code, int_batch_id, inner_batch_id, outer_batch_id, created_at_utc) " +
+            "VALUES (@id, @sessionId, @number, @client, @shipping, @target, @prefix, @startSeq, @digits, " +
+            "@prodDate, @batchCode, @intId, @innerId, @outerId, @created);",
             ("@id", workOrder.Id), ("@sessionId", sessionId), ("@number", workOrder.Number),
             ("@client", workOrder.Client), ("@shipping", workOrder.ShippingReference),
             ("@target", workOrder.TargetQty), ("@prefix", workOrder.SerialPrefix),
             ("@startSeq", workOrder.StartSeq), ("@digits", workOrder.SeqDigits),
+            ("@prodDate", workOrder.ProductionDate), ("@batchCode", workOrder.BatchCode),
+            ("@intId", workOrder.IntBatchId), ("@innerId", workOrder.InnerBatchId), ("@outerId", workOrder.OuterBatchId),
             ("@created", workOrder.CreatedAtUtc));
     }
 
@@ -665,7 +697,7 @@ public sealed class ProductionStore
     {
         return Sql.ReadList(connection,
             "SELECT id, session_id, number, client, shipping_reference, target_qty, " +
-            "serial_prefix, start_seq, seq_digits, created_at_utc " +
+            "serial_prefix, start_seq, seq_digits, production_date, batch_code, int_batch_id, inner_batch_id, outer_batch_id, created_at_utc " +
             "FROM work_orders WHERE session_id = @sessionId ORDER BY created_at_utc, number;",
             (reader) => new WorkOrderRecord
             {
@@ -678,6 +710,11 @@ public sealed class ProductionStore
                 SerialPrefix = Sql.Text(reader, "serial_prefix"),
                 StartSeq = reader.GetInt64(reader.GetOrdinal("start_seq")),
                 SeqDigits = Sql.Int(reader, "seq_digits"),
+                ProductionDate = Sql.Text(reader, "production_date"),
+                BatchCode = Sql.Text(reader, "batch_code"),
+                IntBatchId = Sql.NullableText(reader, "int_batch_id"),
+                InnerBatchId = Sql.NullableText(reader, "inner_batch_id"),
+                OuterBatchId = Sql.NullableText(reader, "outer_batch_id"),
                 CreatedAtUtc = Sql.Text(reader, "created_at_utc"),
             },
             ("@sessionId", sessionId));

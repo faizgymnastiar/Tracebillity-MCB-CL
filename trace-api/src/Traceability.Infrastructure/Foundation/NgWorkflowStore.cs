@@ -352,12 +352,15 @@ public sealed class NgWorkflowStore
             InsertKey(connection, cmd);
 
             var labelRow = Sql.ReadOne(connection,
-                "SELECT id, status, payload FROM ng_labels WHERE id = @id AND namespace IN ('INT', 'NG');",
+                "SELECT l.id, l.status, l.payload, COALESCE(b.work_order_id, '') AS batch_wo_id " +
+                "FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id " +
+                "WHERE l.id = @id AND l.namespace IN ('INT', 'NG');",
                 reader => new
                 {
                     Id = Sql.Text(reader, "id"),
                     Status = Sql.Text(reader, "status"),
                     Payload = Sql.Text(reader, "payload"),
+                    BatchWoId = Sql.Text(reader, "batch_wo_id"),
                 },
                 ("@id", cmd.LabelId))
                 ?? throw FoundationErrors.Conflict("LABEL_UNKNOWN",
@@ -366,6 +369,14 @@ public sealed class NgWorkflowStore
             if (string.Equals(labelRow.Status, LabelStatus.Void, StringComparison.Ordinal))
             {
                 throw FoundationErrors.Conflict("LABEL_VOID", $"ID Internal {cmd.LabelId} sudah dibatalkan.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(cmd.WorkOrderId) &&
+                !string.IsNullOrWhiteSpace(labelRow.BatchWoId) &&
+                !string.Equals(labelRow.BatchWoId, cmd.WorkOrderId, StringComparison.Ordinal))
+            {
+                throw FoundationErrors.Conflict("LABEL_WRONG_WO",
+                    $"ID Internal {labelRow.Payload} diterbitkan untuk WO lain, bukan WO {cmd.WorkOrderNumber}.");
             }
 
             var unit = FindUnitByLabelCore(connection, cmd.LabelId);
@@ -386,15 +397,6 @@ public sealed class NgWorkflowStore
                 {
                     throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
                         $"ID Internal {cmd.LabelId} sudah terikat ke unit lain.");
-                }
-
-                var nextInt = Sql.ReadOne(connection,
-                    "SELECT id, payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
-                    reader => new { Id = Sql.Text(reader, "id"), Payload = Sql.Text(reader, "payload") });
-                if (nextInt is not null && !string.Equals(nextInt.Id, cmd.LabelId, StringComparison.Ordinal))
-                {
-                    throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
-                        $"Scan ID Internal di station awal harus urut. ID berikutnya yang wajib dipakai: {nextInt.Payload} (diterima: {labelRow.Payload}).");
                 }
 
                 var bound = Sql.ExecuteCount(connection,
@@ -504,9 +506,10 @@ public sealed class NgWorkflowStore
     }
 
     /// <summary>
-    /// Catat NG pada satu station inspeksi (baik NG pertama di station awal maupun NG di station lanjutan / pasca-repair).
+    /// Catat NG di Pos Scan NG (bisa sebelum ST-01 OK, pada station yang sedang ditunggu,
+    /// atau pada station yang sudah dilewati sebelum unit masuk Pairing SN).
     /// </summary>
-    public NgWriteOutcome RecordStationNg(NgWriteCommand cmd, bool isFirstStage)
+    public NgWriteOutcome RecordStationNg(NgWriteCommand cmd, bool isFirstStage, IReadOnlyList<string> orderedStageCodes)
     {
         using var connection = _db.OpenConnection();
         using var transaction = Sql.BeginWrite(connection);
@@ -515,12 +518,15 @@ public sealed class NgWorkflowStore
             InsertKey(connection, cmd);
 
             var labelRow = Sql.ReadOne(connection,
-                "SELECT id, status, payload FROM ng_labels WHERE id = @id AND namespace IN ('INT', 'NG');",
+                "SELECT l.id, l.status, l.payload, COALESCE(b.work_order_id, '') AS batch_wo_id " +
+                "FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id " +
+                "WHERE l.id = @id AND l.namespace IN ('INT', 'NG');",
                 reader => new
                 {
                     Id = Sql.Text(reader, "id"),
                     Status = Sql.Text(reader, "status"),
                     Payload = Sql.Text(reader, "payload"),
+                    BatchWoId = Sql.Text(reader, "batch_wo_id"),
                 },
                 ("@id", cmd.LabelId))
                 ?? throw FoundationErrors.Conflict("LABEL_UNKNOWN",
@@ -529,6 +535,14 @@ public sealed class NgWorkflowStore
             if (string.Equals(labelRow.Status, LabelStatus.Void, StringComparison.Ordinal))
             {
                 throw FoundationErrors.Conflict("LABEL_VOID", $"ID Internal {cmd.LabelId} sudah dibatalkan.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(cmd.WorkOrderId) &&
+                !string.IsNullOrWhiteSpace(labelRow.BatchWoId) &&
+                !string.Equals(labelRow.BatchWoId, cmd.WorkOrderId, StringComparison.Ordinal))
+            {
+                throw FoundationErrors.Conflict("LABEL_WRONG_WO",
+                    $"ID Internal {labelRow.Payload} diterbitkan untuk WO lain, bukan WO {cmd.WorkOrderNumber}.");
             }
 
             var unit = FindUnitByLabelCore(connection, cmd.LabelId);
@@ -540,22 +554,13 @@ public sealed class NgWorkflowStore
                 if (!isFirstStage)
                 {
                     throw FoundationErrors.Conflict("STATION_OUT_OF_ORDER",
-                        $"ID Internal {labelRow.Payload} belum dipindai di station pertama ({cmd.FirstStageLabel}).");
+                        $"ID Internal {labelRow.Payload} belum pernah scan OK di {cmd.FirstStageLabel}; NG awal hanya bisa dicatat pada station pertama ({cmd.FirstStageLabel}).");
                 }
 
                 if (!string.Equals(labelRow.Status, LabelStatus.Available, StringComparison.Ordinal))
                 {
                     throw FoundationErrors.Conflict("LABEL_ALREADY_BOUND",
                         $"ID Internal {cmd.LabelId} sudah terikat ke unit lain.");
-                }
-
-                var nextInt = Sql.ReadOne(connection,
-                    "SELECT id, payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;",
-                    reader => new { Id = Sql.Text(reader, "id"), Payload = Sql.Text(reader, "payload") });
-                if (nextInt is not null && !string.Equals(nextInt.Id, cmd.LabelId, StringComparison.Ordinal))
-                {
-                    throw FoundationErrors.Conflict("SEQ_OUT_OF_ORDER",
-                        $"Scan ID Internal di station awal harus urut. ID berikutnya yang wajib dipakai: {nextInt.Payload} (diterima: {labelRow.Payload}).");
                 }
 
                 var bound = Sql.ExecuteCount(connection,
@@ -596,23 +601,24 @@ public sealed class NgWorkflowStore
                 {
                     case UnitStatus.OkFinal:
                         throw FoundationErrors.Conflict("UNIT_FINISHED",
-                            "Unit ini sudah lulus Pairing ID & SN; tidak dapat dicatat NG di station.");
+                            "Unit ini sudah lulus Pairing ID & SN; tidak dapat dicatat NG di Pos Scan NG.");
                     case UnitStatus.QcHold:
                         throw FoundationErrors.Conflict("QC_HOLD",
                             "Unit ini dalam status Tahan QC; kejadian NG baru menunggu disposisi QC.");
                     case UnitStatus.Quarantine:
                         throw FoundationErrors.Conflict("NG_DUPLICATE",
                             $"Unit {labelRow.Payload} sedang menunggu Repair; selesaikan Repair sebelum uji ulang.");
-                    case UnitStatus.ReadyPairing:
-                        throw FoundationErrors.Conflict("STATION_ALREADY_COMPLETED",
-                            $"Unit {labelRow.Payload} sudah lulus semua station dan berada di tahap Pairing SN.");
                 }
 
-                if (!string.Equals(unit.NextStageCode, cmd.StageCode, StringComparison.OrdinalIgnoreCase))
+                var selectedIdx = FindStageIndex(orderedStageCodes, cmd.StageCode);
+                var maxAllowedIdx = unit.Status == UnitStatus.ReadyPairing
+                    ? orderedStageCodes.Count - 1
+                    : FindStageIndex(orderedStageCodes, unit.NextStageCode);
+                if (selectedIdx < 0 || (maxAllowedIdx >= 0 && selectedIdx > maxAllowedIdx))
                 {
                     var expected = string.IsNullOrWhiteSpace(unit.NextStageCode) ? "station berikutnya" : unit.NextStageCode;
                     throw FoundationErrors.Conflict("STATION_OUT_OF_ORDER",
-                        $"Unit {labelRow.Payload} wajib dipindai di station {expected} terlebih dahulu (bukan {cmd.StageCode}).");
+                        $"Unit {labelRow.Payload} belum mencapai {cmd.StageCode} (baru sampai {expected}).");
                 }
 
                 unitId = unit.Id;
@@ -629,7 +635,7 @@ public sealed class NgWorkflowStore
                 var changed = Sql.ExecuteCount(connection,
                     "UPDATE units SET status = @status, stage_code = @stage, next_stage_code = @nextStage, " +
                     "first_ng_at_utc = COALESCE(first_ng_at_utc, @now), last_event_at_utc = @now, updated_at_utc = @now " +
-                    "WHERE id = @id AND status IN ('IN_PROGRESS', 'REWORK_RETEST') AND upper(next_stage_code) = upper(@stage);",
+                    "WHERE id = @id AND status IN ('IN_PROGRESS', 'REWORK_RETEST', 'READY_PAIRING');",
                     ("@status", newStatus), ("@stage", cmd.StageCode), ("@nextStage", nextStageAfterNg),
                     ("@now", cmd.NowUtc), ("@id", unitId));
                 if (changed != 1)
@@ -653,6 +659,16 @@ public sealed class NgWorkflowStore
             SafeRollback(transaction);
             throw;
         }
+    }
+
+    private static int FindStageIndex(IReadOnlyList<string> orderedStageCodes, string? stageCode)
+    {
+        if (string.IsNullOrWhiteSpace(stageCode)) return -1;
+        for (var i = 0; i < orderedStageCodes.Count; i++)
+        {
+            if (string.Equals(orderedStageCodes[i], stageCode, StringComparison.OrdinalIgnoreCase)) return i;
+        }
+        return -1;
     }
 
     /// <summary>
@@ -1304,8 +1320,15 @@ public sealed class NgWorkflowStore
     public (string? NextNgLabel, string? NextOkSerial, int WoOkCount, int WoTargetQty) GetSequentialHints(string? activeWoId)
     {
         using var connection = _db.OpenConnection();
-        var nextNg = Sql.ScalarText(connection,
-            "SELECT payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
+        var nextNg = string.IsNullOrWhiteSpace(activeWoId)
+            ? Sql.ScalarText(connection,
+                "SELECT payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;")
+            : Sql.ScalarText(connection,
+                "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id " +
+                "WHERE l.namespace = 'INT' AND l.status = 'AVAILABLE' AND b.work_order_id = @woId " +
+                "ORDER BY l.seq ASC LIMIT 1;", ("@woId", activeWoId))
+              ?? Sql.ScalarText(connection,
+                "SELECT payload FROM ng_labels WHERE namespace = 'INT' AND status = 'AVAILABLE' ORDER BY seq ASC LIMIT 1;");
 
         string? nextOk = null;
         var okCount = 0;

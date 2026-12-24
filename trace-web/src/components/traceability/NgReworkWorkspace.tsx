@@ -8,6 +8,7 @@ import type {
   NgWorkspaceSummary,
   OkScanResult,
   ProductionContext,
+  RecordNgResult,
   RecordReworkResult,
 } from '@/types';
 import { beep } from '@/lib/beep';
@@ -20,7 +21,7 @@ import { EmptyState, KpiCard, Notice, PageHeader, Panel, StatusBadge } from '@/c
 import type { Tone } from '@/components/ui/SharedUi';
 import { ScanCodePreview } from './ScanCodePreview';
 
-export type NgWorkspaceView = 'repair' | 'pairing';
+export type NgWorkspaceView = 'ng' | 'repair' | 'pairing';
 
 interface NgReworkWorkspaceProps {
   view: NgWorkspaceView;
@@ -50,8 +51,14 @@ interface QueueProps {
 }
 
 const VIEW_META: Record<NgWorkspaceView, { eyebrow: string; description: string; panelTitle: string; hint: string }> = {
+  ng: {
+    eyebrow: 'Traceability • Pos Scan NG',
+    description: 'Catat unit NG yang disisihkan dari line dengan ID Internal, asal station, dan defect-nya.',
+    panelTitle: 'Pos Scan NG',
+    hint: 'Pilih asal station & defect, lalu pindai ID Internal unit NG.',
+  },
   repair: {
-    eyebrow: 'Traceability • Repair Unit',
+    eyebrow: 'Traceability • Pos Repair',
     description: 'Catat penyelesaian repair unit NG sebelum dikembalikan ke station gagalnya pada WO yang sama.',
     panelTitle: 'Repair Selesai',
     hint: 'Setiap repair menambah satu percobaan; unit kembali ke station tempat NG terakhir.',
@@ -174,6 +181,7 @@ export function NgReworkWorkspace({
   pageTitle,
   initialRef = '',
   initialSummary,
+  initialStations,
   contextVersion,
   production,
   reworkActions,
@@ -181,6 +189,12 @@ export function NgReworkWorkspace({
   const [summary, setSummary] = useState<NgWorkspaceSummary>(initialSummary);
   const [alert, setAlert] = useState<AlertState | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const stations = initialStations.filter((item) => item.code.toUpperCase() !== 'ST-09');
+  const [stationCode, setStationCode] = useState(stations[0]?.code ?? '');
+  const [defectId, setDefectId] = useState(stations[0]?.defects[0]?.id ?? '');
+  const [ngLabel, setNgLabel] = useState('');
+  const [ngNote, setNgNote] = useState('');
 
   const [repairRef, setRepairRef] = useState(initialRef.trim().toUpperCase());
   const [repairAction, setRepairAction] = useState(reworkActions[0] ?? 'Perbaikan selesai');
@@ -190,12 +204,18 @@ export function NgReworkWorkspace({
   const [okSerial, setOkSerial] = useState('');
   const [pairPreview, setPairPreview] = useState('');
 
+  const ngInputRef = useRef<HTMLInputElement | null>(null);
   const repairInputRef = useRef<HTMLInputElement | null>(null);
   const okLabelRef = useRef<HTMLInputElement | null>(null);
   const okSerialRef = useRef<HTMLInputElement | null>(null);
 
+  const ngKey = useIdempotencyKey('NG');
   const repairKey = useIdempotencyKey('RPR');
   const okKey = useIdempotencyKey('PAIR');
+
+  const station = stations.find((item) => item.code === stationCode) ?? stations[0];
+  const stationDefects = station?.defects ?? [];
+  const defect = stationDefects.find((item) => item.id === defectId) ?? stationDefects[0];
 
   useEffect(() => {
     if (view === 'repair' && initialRef.trim()) {
@@ -205,6 +225,7 @@ export function NgReworkWorkspace({
 
   useEffect(() => {
     setAlert(null);
+    if (view === 'ng') ngInputRef.current?.focus();
     if (view === 'repair') repairInputRef.current?.focus();
     if (view === 'pairing') okLabelRef.current?.focus();
   }, [view]);
@@ -222,6 +243,45 @@ export function NgReworkWorkspace({
     setAlert(staleAlertOf(error, code));
     beep('error');
   }, []);
+
+  const submitNg = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    const label = ngLabel.trim();
+    if (!label || !station || !defect || busy) return;
+
+    const key = ngKey.take([label, station.code, defect.id, ngNote.trim()].join('|'));
+    setBusy(true);
+    const outcome = await postJson<RecordNgResult>(
+      '/api/v1/ng/records/ng',
+      {
+        label,
+        stationCode: station.code,
+        defectId: defect.id,
+        note: ngNote.trim(),
+        idempotencyKey: key,
+      },
+      contextVersion,
+    );
+    setBusy(false);
+
+    if (!outcome.ok) {
+      fail(outcome.error, outcome.code);
+      return;
+    }
+
+    ngKey.reset();
+    setNgLabel('');
+    setNgNote('');
+    const hold = outcome.data.unit.status === 'QC_HOLD';
+    setAlert({
+      tone: hold ? 'rework' : 'ok',
+      text: outcome.data.message,
+      chip: outcome.data.unit.labelPayload ?? outcome.data.labelPayload,
+    });
+    beep(hold ? 'rework' : 'ok');
+    await refreshSummary();
+    ngInputRef.current?.focus();
+  };
 
   const submitRepair = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -405,6 +465,79 @@ export function NgReworkWorkspace({
 
       <section className="split-grid">
         <div className="stack">
+          {view === 'ng' ? (
+            <Panel title={meta.panelTitle} actions={<span className="helper">{meta.hint}</span>}>
+              {stations.length === 0 || !station ? (
+                <Notice tone="rework">
+                  Belum ada pos QC aktif untuk keluarga SKU sesi ini. Atur master stage & defect di Super Admin.
+                </Notice>
+              ) : (
+                <form className="scan-form" onSubmit={submitNg}>
+                  <ScanCodePreview value={ngLabel} />
+                  <label className="grow">
+                    ID Internal Unit (INT:)
+                    <input
+                      {...scanInputProps}
+                      ref={ngInputRef}
+                      className="scan-input mono"
+                      value={ngLabel}
+                      onChange={(event) => setNgLabel(event.target.value.toUpperCase())}
+                      placeholder="SCAN QR INT:261224:B01:0001"
+                      autoComplete="off"
+                      autoFocus
+                      disabled={busy || !production}
+                    />
+                  </label>
+                  <label style={{ flex: '1 1 190px' }}>
+                    Asal Station
+                    <select value={station.code} onChange={(event) => setStationCode(event.target.value)}>
+                      {stations.map((item) => (
+                        <option key={item.id} value={item.code}>
+                          {item.code} — {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ flex: '1 1 210px' }}>
+                    Defect
+                    <select value={defect?.id ?? ''} onChange={(event) => setDefectId(event.target.value)}>
+                      {stationDefects.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.groupCode} • {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ flex: '1 1 190px' }}>
+                    Catatan (opsional)
+                    <input
+                      value={ngNote}
+                      maxLength={300}
+                      onChange={(event) => setNgNote(event.target.value)}
+                      placeholder="≤300 karakter"
+                      autoComplete="off"
+                      disabled={busy || !production}
+                    />
+                  </label>
+                  <button type="submit" className="btn-primary" disabled={busy || !production || !ngLabel.trim()}>
+                    <Icon name="warning" size={14} /> Catat NG
+                  </button>
+                </form>
+              )}
+              <div className="stat-inline" style={{ marginTop: 14 }}>
+                <span>
+                  Batas percobaan <b>{summary.maxAttempts}x</b>
+                </span>
+                <span>
+                  Kejadian NG hari ini <b className="mono">{formatNumber(summary.counts.ngEventsToday)}</b>
+                </span>
+                <span>
+                  Repair hari ini <b className="mono">{formatNumber(summary.counts.reworkToday)}</b>
+                </span>
+              </div>
+            </Panel>
+          ) : null}
+
           {view === 'repair' ? (
             <Panel title={meta.panelTitle} actions={<span className="helper">{meta.hint}</span>}>
               <form className="scan-form" onSubmit={submitRepair}>
@@ -528,6 +661,23 @@ export function NgReworkWorkspace({
         </div>
 
         <div className="stack">
+          {view === 'ng' ? (
+            <>
+              <UnitQueue
+                title="Antrean Menunggu Repair"
+                units={summary.quarantine}
+                tone="ng"
+                empty="Belum ada unit NG di Pos Repair."
+              />
+              <UnitQueue
+                title="Tahan QC"
+                units={summary.qcHold}
+                tone="ng"
+                empty="Tidak ada unit tertahan QC."
+              />
+            </>
+          ) : null}
+
           {view === 'repair' ? (
             <>
               <UnitQueue

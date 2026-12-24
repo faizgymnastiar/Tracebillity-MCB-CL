@@ -68,7 +68,7 @@ public static class SerialSequenceRules
             return (0, 0);
         }
 
-        var innerBoxes = targetQty / innerCapacity;
+        var innerBoxes = (int)Math.Ceiling(targetQty / (double)innerCapacity);
         var outerBoxes = (int)Math.Ceiling(innerBoxes / (double)outerCapacity);
         return (innerBoxes, outerBoxes);
     }

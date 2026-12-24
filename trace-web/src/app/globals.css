@@ -2325,22 +2325,35 @@ code {
 }
 .ng-label-preview-sheet li {
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: 45% minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   align-items: center;
+  justify-content: center;
+  gap: 1px;
   height: calc(10 * var(--label-scale));
-  padding-right: 3px;
+  padding: 1px 2px;
   background: white;
   color: #101010;
   box-shadow: inset 0 0 0 1px #d0d7e3;
 }
-.ng-label-preview-sheet img { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
-.ng-label-preview-sheet strong { font-size: 12px; overflow-wrap: anywhere; }
+.ng-label-preview-sheet img {
+  display: block;
+  width: calc(6.5 * var(--label-scale));
+  height: calc(6.5 * var(--label-scale));
+  image-rendering: pixelated;
+}
+.ng-label-preview-sheet strong {
+  font-size: 9px;
+  font-family: monospace;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+}
 .ng-label-preview nav { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
 
 @media screen {
   .ng-label-preview:has(#ng-label-scale:checked) .ng-label-preview-sheet { --label-scale: 1mm; }
-  .ng-label-preview:has(#ng-label-scale:checked) .ng-label-preview-sheet strong { font-size: 5.5pt; }
+  .ng-label-preview:has(#ng-label-scale:checked) .ng-label-preview-sheet strong { font-size: 4.6pt; }
 }
 
 @media print {
@@ -2372,13 +2385,14 @@ code {
     left: 1mm;
     width: 20mm;
     height: 10mm;
-    padding-right: 0.4mm;
+    padding: 0.3mm 0.4mm;
+    gap: 0.3mm;
     box-shadow: none;
   }
   .ng-label-print .ng-label-preview-sheet li:nth-child(2) { left: 24mm; }
   .ng-label-print .ng-label-preview-sheet li:nth-child(3) { left: 47mm; }
   .ng-label-print .ng-label-preview-sheet li:nth-child(4) { left: 70mm; }
-  .ng-label-print .ng-label-preview-sheet strong { font-size: 5.5pt; }
+  .ng-label-print .ng-label-preview-sheet strong { font-size: 4.6pt; }
 }
 
 .label-preview-action {
@@ -2640,6 +2654,15 @@ button.label-ns-card.active {
 .box-label-design { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .box-label-template { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
 .box-label-qr { position: absolute; image-rendering: pixelated; }
+.box-label-caption {
+  position: absolute;
+  transform: translateX(-50%);
+  font: 700 1.9mm/1 monospace;
+  color: #000;
+  background: #fff;
+  padding: 0.2mm 0.8mm;
+  white-space: nowrap;
+}
 .box-label figcaption { position: absolute; top: 100%; left: 0; margin-top: 4px; font: 12px/1.2 monospace; }
 
 @media print {

@@ -191,6 +191,8 @@ export function LabelStockWorkspace({
   const [busy, setBusy] = useState(false);
 
   const [quantity, setQuantity] = useState('50');
+  const [productionDate, setProductionDate] = useState('');
+  const [batchCode, setBatchCode] = useState('');
   const [note, setNote] = useState('');
   const [pole, setPole] = useState<'1P' | '3P'>('1P');
   const [idempotencyKey, setIdempotencyKey] = useState(() => makeIdempotencyKey(`GEN-${initialNamespace}`));
@@ -362,6 +364,8 @@ export function LabelStockWorkspace({
           namespace: activeNs,
           quantity: Number.parseInt(quantity, 10),
           ...(activeNs === 'INT' ? {} : { pole }),
+          ...(productionDate ? { productionDate } : {}),
+          ...(batchCode.trim() ? { batchCode: batchCode.trim().toUpperCase() } : {}),
           note,
           idempotencyKey,
         }),
@@ -615,12 +619,15 @@ export function LabelStockWorkspace({
     },
     {
       key: 'firstSeq',
-      label: 'Rentang ID',
-      defaultWidth: 210,
+      label: 'Batch & Rentang ID',
+      defaultWidth: 260,
       render: (row) => (
         <span className="mono">
-          {row.namespace}-{String(row.firstSeq).padStart(6, '0')} … {row.namespace}-{String(row.lastSeq).padStart(6, '0')}
+          {row.productionDate && row.batchCode
+            ? `${row.productionDate} • ${row.batchCode} (${formatNumber(row.quantity)} ID)`
+            : `${row.namespace}-${String(row.firstSeq).padStart(6, '0')} … ${row.namespace}-${String(row.lastSeq).padStart(6, '0')}`}
           {row.poleCode ? <> <StatusBadge tone="info">{row.poleCode}</StatusBadge></> : null}
+          {row.workOrderNumber ? <> <StatusBadge tone="neutral">{row.workOrderNumber}</StatusBadge></> : null}
         </span>
       ),
     },
@@ -949,6 +956,29 @@ export function LabelStockWorkspace({
                   <span className="helper">
                     Wajib lebih dari 0; batas per permintaan mengikuti Trace:Labels:MaxPerRequest.
                   </span>
+                </label>
+                <label>
+                  Tanggal Produksi (opsional)
+                  <input
+                    type="date"
+                    value={productionDate}
+                    onChange={(event) => {
+                      setProductionDate(event.target.value);
+                      setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`));
+                    }}
+                  />
+                </label>
+                <label>
+                  Kode Batch (opsional)
+                  <input
+                    className="mono"
+                    value={batchCode}
+                    onChange={(event) => {
+                      setBatchCode(event.target.value.toUpperCase());
+                      setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`));
+                    }}
+                    placeholder="B01 (otomatis jika kosong)"
+                  />
                 </label>
                 <label>
                   Catatan batch

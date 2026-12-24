@@ -25,6 +25,11 @@ export interface WorkOrderInfo {
   serialPrefix?: string;
   startSeq?: number;
   seqDigits?: number;
+  productionDate?: string;
+  batchCode?: string;
+  intBatchId?: string | null;
+  innerBatchId?: string | null;
+  outerBatchId?: string | null;
 }
 
 export interface ProductionContext {
@@ -48,6 +53,11 @@ export interface ProductionContext {
   activeWorkOrderSerialPrefix?: string | null;
   activeWorkOrderStartSeq?: number | null;
   activeWorkOrderSeqDigits?: number | null;
+  activeWorkOrderProductionDate?: string | null;
+  activeWorkOrderBatchCode?: string | null;
+  activeWorkOrderIntBatchId?: string | null;
+  activeWorkOrderInnerBatchId?: string | null;
+  activeWorkOrderOuterBatchId?: string | null;
   workOrderClient: string | null;
   shippingReference: string | null;
   targetQty: number | null;
@@ -125,6 +135,7 @@ export interface MasterItem {
   status: string;
   familyId?: string | null;
   poleId?: string | null;
+  plnCode?: string | null;
   stageId?: string | null;
   groupCode?: string | null;
   seq?: number;
@@ -607,6 +618,10 @@ export interface LabelBatchInfo {
   note: string;
   /** Pole label box (1P/3P); kosong untuk NG dan batch lama. */
   poleCode?: string;
+  productionDate?: string;
+  batchCode?: string;
+  workOrderId?: string | null;
+  workOrderNumber?: string;
   createdByAccountId: string;
   createdByName: string;
   createdAtUtc: string;

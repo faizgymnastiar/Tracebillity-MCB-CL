@@ -185,7 +185,12 @@ function mapProfile(dto: AuthProfileDto): AuthProfile {
   const permissions: string[] = [PERMISSIONS.view, ...dto.permissions];
   if (hasWritePermission(dto.permissions)) permissions.push(PERMISSIONS.write);
   if (dto.permissions.includes('scan.inner') || dto.permissions.includes('scan.outer')) permissions.push(PERMISSIONS.packing);
-  if (dto.permissions.some((item) => LABEL_HAK.includes(item))) permissions.push(PERMISSIONS.label);
+  if (
+    dto.permissions.some((item) => LABEL_HAK.includes(item)) ||
+    dto.permissions.includes('production.manage')
+  ) {
+    permissions.push(PERMISSIONS.label);
+  }
   if (dto.permissions.some((item) => HISTORY_HAK.includes(item))) permissions.push(PERMISSIONS.history);
   if (dto.permissions.some((item) => ADMIN_HAK.includes(item))) permissions.push(PERMISSIONS.admin);
 

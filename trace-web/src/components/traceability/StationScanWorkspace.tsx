@@ -8,7 +8,6 @@ import type {
   NgUnitInfo,
   NgWorkspaceSummary,
   ProductionContext,
-  RecordNgResult,
   RecordStationOkResult,
 } from '@/types';
 import { beep } from '@/lib/beep';
@@ -19,8 +18,6 @@ import { scanInputProps } from '@/lib/scanInput';
 import { Icon } from '@/components/ui/Icon';
 import { EmptyState, KpiCard, Notice, PageHeader, Panel, StatusBadge } from '@/components/ui/SharedUi';
 import { ScanCodePreview } from './ScanCodePreview';
-
-type StationMode = 'OK' | 'NG';
 
 interface StationScanWorkspaceProps {
   stationCode: string;
@@ -97,34 +94,25 @@ export function StationScanWorkspace({
 }: StationScanWorkspaceProps) {
   const normalizedCode = stationCode.trim().toUpperCase();
   const [summary, setSummary] = useState<NgWorkspaceSummary>(initialSummary);
-  const [mode, setMode] = useState<StationMode>('OK');
   const [label, setLabel] = useState('');
   const [note, setNote] = useState('');
-  const [defectId, setDefectId] = useState('');
   const [alert, setAlert] = useState<AlertState | null>(null);
   const [busy, setBusy] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const okKey = useIdempotencyKey(`STOK-${normalizedCode}`);
-  const ngKey = useIdempotencyKey(`STNG-${normalizedCode}`);
 
   const stations = initialStations.filter((item) => item.code.toUpperCase() !== 'ST-09');
   const currentStation = stations.find((item) => item.code.toUpperCase() === normalizedCode) ?? stations[0];
   const isFirstStation = Boolean(currentStation && stations[0]?.code.toUpperCase() === normalizedCode);
-  const defects = currentStation?.defects ?? [];
-  const activeDefect = defects.find((item) => item.id === defectId) ?? defects[0];
 
   const allowedStations = stations.filter(
     (item) => permissions.includes('station.all') || permissions.includes(`station:${item.code.toUpperCase()}`),
   );
 
   useEffect(() => {
-    setDefectId(defects[0]?.id ?? '');
-  }, [normalizedCode, defects]);
-
-  useEffect(() => {
     inputRef.current?.focus();
-  }, [mode, normalizedCode]);
+  }, [normalizedCode]);
 
   const refreshSummary = useCallback(async (): Promise<void> => {
     try {
@@ -152,51 +140,11 @@ export function StationScanWorkspace({
     const scanned = label.trim();
     if (!scanned || busy) return;
 
-    if (mode === 'OK') {
-      const key = okKey.take([normalizedCode, scanned, note.trim()].join('|'));
-      setBusy(true);
-      const outcome = await postJson<RecordStationOkResult>(
-        '/api/v1/ng/records/station-ok',
-        { label: scanned, stationCode: normalizedCode, note: note.trim(), idempotencyKey: key },
-        contextVersion,
-      );
-      setBusy(false);
-
-      if (!outcome.ok) {
-        fail(outcome.error, outcome.code);
-        return;
-      }
-
-      okKey.reset();
-      setLabel('');
-      setNote('');
-      setAlert({
-        tone: 'ok',
-        text: outcome.data.message,
-        chip: outcome.data.labelPayload,
-      });
-      beep('ok');
-      await refreshSummary();
-      inputRef.current?.focus();
-      return;
-    }
-
-    if (!activeDefect) {
-      fail('Pilih defect terlebih dahulu sebelum mencatat NG.');
-      return;
-    }
-
-    const key = ngKey.take([normalizedCode, scanned, activeDefect.id, note.trim()].join('|'));
+    const key = okKey.take([normalizedCode, scanned, note.trim()].join('|'));
     setBusy(true);
-    const outcome = await postJson<RecordNgResult>(
-      '/api/v1/ng/records/ng',
-      {
-        label: scanned,
-        stationCode: normalizedCode,
-        defectId: activeDefect.id,
-        note: note.trim(),
-        idempotencyKey: key,
-      },
+    const outcome = await postJson<RecordStationOkResult>(
+      '/api/v1/ng/records/station-ok',
+      { label: scanned, stationCode: normalizedCode, note: note.trim(), idempotencyKey: key },
       contextVersion,
     );
     setBusy(false);
@@ -206,29 +154,28 @@ export function StationScanWorkspace({
       return;
     }
 
-    ngKey.reset();
+    okKey.reset();
     setLabel('');
     setNote('');
     setAlert({
-      tone: 'rework',
+      tone: 'ok',
       text: outcome.data.message,
-      chip: outcome.data.unit.labelPayload ?? outcome.data.labelPayload,
+      chip: outcome.data.labelPayload,
     });
-    beep('rework');
+    beep('ok');
     await refreshSummary();
     inputRef.current?.focus();
   };
 
   const waiting = summary.stationWaiting ?? [];
   const recent = summary.recentStationScans ?? [];
-  const nextInternal = summary.nextAvailableInternalLabel ?? summary.nextAvailableNgLabel;
 
   return (
     <div className="stack">
       <PageHeader
         eyebrow={`Traceability • Station ${normalizedCode}`}
         title={currentStation ? `${currentStation.code} — ${currentStation.name}` : `Station ${normalizedCode}`}
-        description="Pindai ID Internal (INT:) untuk mencatat hasil OK atau NG pada station ini."
+        description="Pindai ID Internal (INT:) untuk mencatat unit OK pada station ini."
         actions={
           <div className="panel-actions">
             <StatusBadge tone="ok">{formatNumber(summary.counts.stationOkToday ?? 0)} OK hari ini</StatusBadge>
@@ -336,48 +283,25 @@ export function StationScanWorkspace({
       <section className="split-grid">
         <div className="stack">
           <Panel
-            title={`Input Scan — ${normalizedCode}`}
+            title={`Scan OK — ${normalizedCode}`}
             actions={
               <span className="helper">
                 {isFirstStation
-                  ? 'Station awal: ID Internal wajib urut stok AVAILABLE terkecil.'
-                  : 'Station lanjutan: pindai ID Internal yang sudah lulus station sebelumnya.'}
+                  ? 'Unit NG fisik disisihkan ke keranjang NG tanpa memblokir nomor berikutnya.'
+                  : 'Pindai ID Internal yang sudah lulus station sebelumnya.'}
               </span>
             }
           >
-            {isFirstStation && nextInternal ? (
-              <Notice tone="ok">
-                ID Internal berikutnya (unit baru): <b className="mono">{nextInternal}</b>
-              </Notice>
-            ) : null}
-
-            <div className="seg-tabs" role="tablist" aria-label="Hasil pemeriksaan station" style={{ marginBottom: 14 }}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'OK'}
-                className={cn('seg-tab', mode === 'OK' && 'active')}
-                onClick={() => setMode('OK')}
-              >
-                Scan OK
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'NG'}
-                className={cn('seg-tab', mode === 'NG' && 'active', mode === 'NG' && 'tone-rw')}
-                onClick={() => setMode('NG')}
-              >
-                Catat NG (Masuk Repair)
-              </button>
-            </div>
+            <Notice tone="rework">
+              Layar station ini khusus <b>Scan OK</b>. Unit yang ditemukan NG disisihkan ke Pos Scan NG terpisah.
+            </Notice>
 
             {!currentStation ? (
               <Notice tone="rework">
                 Station {normalizedCode} belum terdaftar/aktif di Master Produksi untuk keluarga produk ini.
               </Notice>
             ) : (
-              <form className="scan-form" onSubmit={submitStation}>
+              <form className="scan-form" onSubmit={submitStation} style={{ marginTop: 12 }}>
                 <ScanCodePreview value={label} />
                 <label className="grow">
                   ID Internal (INT:)
@@ -387,25 +311,12 @@ export function StationScanWorkspace({
                     className="scan-input mono"
                     value={label}
                     onChange={(event) => setLabel(event.target.value.toUpperCase())}
-                    placeholder="SCAN QR INT:000001"
+                    placeholder="SCAN QR INT:261224:B01:0001"
                     autoComplete="off"
                     autoFocus
                     disabled={busy || !production}
                   />
                 </label>
-
-                {mode === 'NG' ? (
-                  <label style={{ flex: '1 1 220px' }}>
-                    Defect Station {normalizedCode}
-                    <select value={activeDefect?.id ?? ''} onChange={(event) => setDefectId(event.target.value)}>
-                      {defects.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.groupCode} • {item.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ) : null}
 
                 <label style={{ flex: '1 1 190px' }}>
                   Catatan (opsional)
@@ -422,10 +333,10 @@ export function StationScanWorkspace({
                 <button
                   type="submit"
                   className="btn-primary"
-                  disabled={busy || !production || !label.trim() || (mode === 'NG' && !activeDefect)}
+                  disabled={busy || !production || !label.trim()}
                 >
-                  <Icon name={mode === 'OK' ? 'check' : 'warning'} size={14} />
-                  {mode === 'OK' ? `Simpan OK ${normalizedCode}` : `Catat NG ${normalizedCode}`}
+                  <Icon name="check" size={14} />
+                  Simpan OK {normalizedCode}
                 </button>
               </form>
             )}

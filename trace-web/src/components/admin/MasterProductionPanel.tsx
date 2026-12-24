@@ -13,6 +13,7 @@ interface MasterDraft {
   name: string;
   familyId: string;
   poleId: string;
+  plnCode: string;
   poleCount: string;
   innerCapacity: string;
   outerCapacity: string;
@@ -48,6 +49,7 @@ const EMPTY_DRAFT: MasterDraft = {
   name: '',
   familyId: '',
   poleId: '',
+  plnCode: '',
   poleCount: '1',
   innerCapacity: '12',
   outerCapacity: '10',
@@ -159,6 +161,7 @@ export function MasterProductionPanel() {
       name: item.name,
       familyId: item.familyId ?? '',
       poleId: item.poleId ?? '',
+      plnCode: item.plnCode ?? '',
       poleCount: poleMatch ? String(poleMatch.poleCount) : '1',
       innerCapacity: poleMatch ? String(poleMatch.innerCapacity) : '12',
       outerCapacity: poleMatch ? String(poleMatch.outerCapacity) : '10',
@@ -189,6 +192,7 @@ export function MasterProductionPanel() {
       }
       if (entity === 'sku') {
         payload.poleId = draft.poleId || undefined;
+        payload.plnCode = draft.plnCode.trim().toUpperCase() || undefined;
       }
       if (entity === 'pole') {
         payload.poleCount = Number.parseInt(draft.poleCount, 10) || undefined;
@@ -380,23 +384,35 @@ export function MasterProductionPanel() {
             </>
           ) : null}
           {entity === 'sku' ? (
-            <label>
-              Series / Pole
-              <select
-                value={draft.poleId}
-                onChange={(event) => setDraft((current) => ({ ...current, poleId: event.target.value }))}
-                required
-              >
-                <option value="">— pilih Series / Pole —</option>
-                {(catalog?.poles ?? [])
-                  .filter((p) => !draft.familyId || p.familyId === draft.familyId)
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.name} ({p.innerCapacity}/inner, {p.outerCapacity}/outer)
-                    </option>
-                  ))}
-              </select>
-            </label>
+            <>
+              <label>
+                Series / Pole
+                <select
+                  value={draft.poleId}
+                  onChange={(event) => setDraft((current) => ({ ...current, poleId: event.target.value }))}
+                  required
+                >
+                  <option value="">— pilih Series / Pole —</option>
+                  {(catalog?.poles ?? [])
+                    .filter((p) => !draft.familyId || p.familyId === draft.familyId)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} — {p.name} ({p.innerCapacity}/inner, {p.outerCapacity}/outer)
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                Kode Material PLN (11 / 7 digit)
+                <input
+                  className="mono"
+                  value={draft.plnCode}
+                  onChange={(event) => setDraft((current) => ({ ...current, plnCode: event.target.value.toUpperCase() }))}
+                  placeholder="03250000102 atau 3250102"
+                />
+                <span className="helper">Dipakai membentuk prefix SN PLN resmi (mis. PLN0325000010206220...).</span>
+              </label>
+            </>
           ) : null}
           {entity === 'stage' ? (
             <label>
@@ -476,6 +492,7 @@ export function MasterProductionPanel() {
                       {item.name}
                       {family ? ` • keluarga ${family.code}` : ''}
                       {poleInfo ? ` • ${poleInfo.code} (${poleInfo.innerCapacity}/inner, ${poleInfo.outerCapacity}/outer)` : ''}
+                      {entity === 'sku' && item.plnCode ? ` • PLN ${item.plnCode}` : ''}
                       {parentStage ? ` • tahap ${parentStage.code}` : ''}
                       {entity === 'stage' && (item.defects ?? []).length > 0
                         ? ` • ${(item.defects ?? []).length} defect`

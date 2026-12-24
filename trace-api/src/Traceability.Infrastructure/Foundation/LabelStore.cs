@@ -34,6 +34,7 @@ public sealed class LabelStore
     private const string BatchSelect =
         "SELECT b.id, b.namespace, b.quantity, b.first_seq, b.last_seq, b.note, " +
         "b.created_by_account_id, b.created_by_name, b.created_at_utc, b.idempotency_key, b.request_hash, b.pole_code, " +
+        "b.production_date, b.batch_code, b.work_order_id, b.work_order_number, " +
         "(SELECT COUNT(1) FROM ng_labels l WHERE l.batch_id = b.id AND l.status = 'AVAILABLE') AS available_count, " +
         "(SELECT COUNT(1) FROM ng_labels l WHERE l.batch_id = b.id AND l.status = 'BOUND') AS bound_count, " +
         "(SELECT COUNT(1) FROM print_jobs j WHERE j.batch_id = b.id) AS print_job_count, " +
@@ -132,6 +133,37 @@ public sealed class LabelStore
     // Batch & label
     // -----------------------------------------------------------------------
 
+    public bool BatchExistsForDate(string ns, string productionDate, string batchCode)
+    {
+        var canonical = CanonicalNamespace(ns);
+        using var connection = _db.OpenConnection();
+        return Sql.ScalarLong(connection,
+            "SELECT COUNT(1) FROM label_batches WHERE namespace = @ns AND production_date = @date AND batch_code = @batch;",
+            ("@ns", canonical), ("@date", productionDate), ("@batch", batchCode)) > 0;
+    }
+
+    public string NextSuggestedBatchCode(string productionDate)
+    {
+        using var connection = _db.OpenConnection();
+        var used = Sql.ReadList(connection,
+            "SELECT DISTINCT batch_code FROM (" +
+            "  SELECT batch_code FROM work_orders WHERE production_date = @date AND batch_code <> '' " +
+            "  UNION ALL " +
+            "  SELECT batch_code FROM label_batches WHERE production_date = @date AND batch_code <> ''" +
+            ") t;",
+            reader => Sql.Text(reader, "batch_code"),
+            ("@date", productionDate))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 1; i <= 999; i++)
+        {
+            var candidate = i >= 100 ? $"B{i:D3}" : $"B{i:D2}";
+            if (!used.Contains(candidate)) return candidate;
+        }
+
+        return "B999";
+    }
+
     public LabelAllocationResult Allocate(
         string ns,
         int quantity,
@@ -140,7 +172,11 @@ public sealed class LabelStore
         string requestHash,
         string accountId,
         string actorName,
-        string pole = "")
+        string pole = "",
+        string productionDate = "",
+        string batchCode = "",
+        string? workOrderId = null,
+        string workOrderNumber = "")
     {
         var canonical = CanonicalNamespace(ns);
         var now = DateTimeOffset.UtcNow.ToString("O");
@@ -161,24 +197,56 @@ public sealed class LabelStore
                 throw new SequenceReuseDetectedException(firstSeq, lastSeq);
             }
 
-            var batchId = StockLabelRules.BuildBatchId(canonical, firstSeq);
+            var hasDatedBatch = DateOnly.TryParseExact(productionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var parsedDate) && !string.IsNullOrWhiteSpace(batchCode);
+            var stamp6 = hasDatedBatch ? PlnSerialRules.BuildDateStamp6(parsedDate) : string.Empty;
+            var batchId = hasDatedBatch
+                ? StockLabelRules.BuildDatedBatchId(canonical, stamp6, batchCode)
+                : StockLabelRules.BuildBatchId(canonical, firstSeq);
+
             Sql.Execute(connection,
                 "INSERT INTO label_batches (id, namespace, quantity, first_seq, last_seq, note, " +
-                "created_by_account_id, created_by_name, created_at_utc, idempotency_key, request_hash, pole_code) " +
-                "VALUES (@id, @namespace, @quantity, @first, @last, @note, @accountId, @actor, @created, @key, @hash, @pole);",
+                "created_by_account_id, created_by_name, created_at_utc, idempotency_key, request_hash, pole_code, " +
+                "production_date, batch_code, work_order_id, work_order_number) " +
+                "VALUES (@id, @namespace, @quantity, @first, @last, @note, @accountId, @actor, @created, @key, @hash, @pole, " +
+                "@prodDate, @batchCode, @woId, @woNumber);",
                 ("@id", batchId), ("@namespace", canonical), ("@quantity", quantity),
                 ("@first", firstSeq), ("@last", lastSeq), ("@note", note),
                 ("@accountId", accountId), ("@actor", actorName), ("@created", now),
-                ("@key", idempotencyKey), ("@hash", requestHash), ("@pole", pole));
+                ("@key", idempotencyKey), ("@hash", requestHash), ("@pole", pole),
+                ("@prodDate", productionDate), ("@batchCode", batchCode),
+                ("@woId", workOrderId), ("@woNumber", workOrderNumber));
 
-            for (var seq = firstSeq; seq <= lastSeq; seq++)
+            const int chunkSize = 250;
+            for (var offset = 0; offset < quantity; offset += chunkSize)
             {
-                Sql.Execute(connection,
-                    "INSERT INTO ng_labels (id, seq, namespace, payload, batch_id, status, created_at_utc) " +
-                    "VALUES (@id, @seq, @namespace, @payload, @batchId, 'AVAILABLE', @created);",
-                    ("@id", StockLabelRules.BuildLabelId(canonical, seq)), ("@seq", seq),
-                    ("@namespace", canonical), ("@payload", StockLabelRules.BuildPayload(canonical, seq, pole)),
-                    ("@batchId", batchId), ("@created", now));
+                var count = Math.Min(chunkSize, quantity - offset);
+                using var batchCmd = connection.CreateCommand();
+                batchCmd.Transaction = transaction;
+                var values = new List<string>(count);
+                for (var i = 0; i < count; i++)
+                {
+                    var idx = offset + i;
+                    var seq = firstSeq + idx;
+                    var batchSeq = idx + 1L;
+                    var labelId = hasDatedBatch
+                        ? StockLabelRules.BuildDatedLabelId(canonical, stamp6, batchCode, batchSeq, pole)
+                        : StockLabelRules.BuildLabelId(canonical, seq);
+                    var payload = hasDatedBatch
+                        ? StockLabelRules.BuildDatedPayload(canonical, stamp6, batchCode, batchSeq, pole)
+                        : StockLabelRules.BuildPayload(canonical, seq, pole);
+
+                    values.Add($"(@id{i}, @seq{i}, @ns, @pay{i}, @bid, 'AVAILABLE', @now)");
+                    Sql.Bind(batchCmd,
+                        ($"@id{i}", labelId),
+                        ($"@seq{i}", seq),
+                        ($"@pay{i}", payload));
+                }
+                Sql.Bind(batchCmd, ("@ns", canonical), ("@bid", batchId), ("@now", now));
+                batchCmd.CommandText =
+                    "INSERT INTO ng_labels (id, seq, namespace, payload, batch_id, status, created_at_utc) VALUES " +
+                    string.Join(", ", values) + ";";
+                batchCmd.ExecuteNonQuery();
             }
 
             _ledger.Append(batchId, firstSeq, lastSeq, actorName);
@@ -573,6 +641,10 @@ public sealed class LabelStore
         IdempotencyKey = Sql.Text(reader, "idempotency_key"),
         RequestHash = Sql.Text(reader, "request_hash"),
         PoleCode = Sql.Text(reader, "pole_code"),
+        ProductionDate = Sql.Text(reader, "production_date"),
+        BatchCode = Sql.Text(reader, "batch_code"),
+        WorkOrderId = Sql.NullableText(reader, "work_order_id"),
+        WorkOrderNumber = Sql.Text(reader, "work_order_number"),
         AvailableCount = Sql.Int(reader, "available_count"),
         BoundCount = Sql.Int(reader, "bound_count"),
         PrintJobCount = Sql.Int(reader, "print_job_count"),

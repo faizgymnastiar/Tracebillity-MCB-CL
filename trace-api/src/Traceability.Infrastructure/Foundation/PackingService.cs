@@ -77,8 +77,18 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                         $"Jumlah Outer Box WO {wo} sudah mencapai batas ({expectedOuterBoxes} box).");
                 }
 
-                var nextQr = Sql.ScalarText(connection,
-                    "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = @kind AND l.status = 'AVAILABLE' AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;",
+                var woId = context.ActiveWorkOrderId ?? string.Empty;
+                var nextQr = string.IsNullOrEmpty(woId)
+                    ? null
+                    : Sql.ScalarText(connection,
+                        "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id " +
+                        "WHERE l.namespace = @kind AND l.status = 'AVAILABLE' AND b.work_order_id = @woId " +
+                        "ORDER BY l.seq ASC LIMIT 1;",
+                        ("@kind", kind), ("@woId", woId));
+                nextQr ??= Sql.ScalarText(connection,
+                    "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id " +
+                    "WHERE l.namespace = @kind AND l.status = 'AVAILABLE' AND b.work_order_id IS NULL AND b.pole_code = @pole " +
+                    "ORDER BY l.seq ASC LIMIT 1;",
                     ("@kind", kind), ("@pole", StockLabelRules.PoleOf(qr)));
                 if (nextQr is not null && !string.Equals(nextQr, qr, StringComparison.Ordinal))
                 {
@@ -111,9 +121,34 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
             throw FoundationErrors.Conflict("PACK_CONTEXT", "Box tercatat untuk WO, SKU, atau pengiriman lain.");
 
         var members = Members(connection, box);
+        int EffectiveBoxCapacity()
+        {
+            if (kind == "INNER" && targetQty > 0)
+            {
+                var innerBoxes = Sql.ReadList(connection,
+                    "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo ORDER BY opened_at ASC, qr ASC;",
+                    r => r.GetString(0), ("@wo", wo));
+                var boxIdx = innerBoxes.IndexOf(box.Qr);
+                if (boxIdx >= 0)
+                {
+                    var remaining = targetQty - boxIdx * capacity;
+                    if (remaining > 0 && remaining < capacity) return remaining;
+                }
+            }
+            return capacity;
+        }
+
+        var boxCapacity = EffectiveBoxCapacity();
         bool CanCloseBox(int memberCount)
         {
-            if (memberCount >= capacity) return true;
+            if (memberCount >= boxCapacity) return true;
+            if (kind == "INNER" && memberCount > 0 && targetQty > 0)
+            {
+                var packedUnits = checked((int)Sql.ScalarLong(connection,
+                    "SELECT COUNT(*) FROM packing_units pu JOIN packing_boxes pb ON pb.qr = pu.inner_qr WHERE pb.wo = @wo;",
+                    ("@wo", wo)));
+                return packedUnits >= targetQty;
+            }
             if (kind == "OUTER" && memberCount > 0 && expectedInnerBoxes > 0)
             {
                 var packedInners = checked((int)Sql.ScalarLong(connection,
@@ -130,7 +165,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
             {
                 var msg = kind == "OUTER"
                     ? $"Outer Box harus berisi {capacity} inner box (atau seluruh sisa inner WO telah masuk)."
-                    : $"Box harus berisi {capacity} anggota.";
+                    : $"Inner Box harus berisi {boxCapacity} unit (atau seluruh target WO telah masuk).";
                 throw FoundationErrors.Conflict("BOX_INCOMPLETE", msg);
             }
             Sql.Execute(connection, "UPDATE packing_boxes SET closed_by=@actor, closed_at=@now WHERE qr=@qr;",
@@ -139,7 +174,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
                 UPDATE ng_labels
                 SET bound_serial = @boundRef
                 WHERE payload = @qr AND namespace = @kind AND status = 'BOUND';
-                """, ("@boundRef", $"WO {wo} (ditutup {members.Count}/{capacity})"), ("@qr", qr), ("@kind", kind));
+                """, ("@boundRef", $"WO {wo} (ditutup {members.Count}/{boxCapacity})"), ("@qr", qr), ("@kind", kind));
             box = box with { ClosedAt = now };
         }
 
@@ -163,7 +198,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
         {
             if (string.IsNullOrWhiteSpace(member) || member.Length > 128)
                 throw FoundationErrors.BadRequest("MEMBER_REQUIRED", "Pindai anggota box.");
-            if (box.ClosedAt is not null || members.Count >= capacity)
+            if (box.ClosedAt is not null || members.Count >= boxCapacity)
                 throw FoundationErrors.Conflict("BOX_FULL", "Box sudah penuh atau ditutup.");
 
             if (kind == "INNER")
@@ -224,7 +259,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
 
         var canClose = box.ClosedAt is null && CanCloseBox(members.Count);
         string? nextExpectedMember = null;
-        if (box.ClosedAt is null && members.Count < capacity)
+        if (box.ClosedAt is null && members.Count < boxCapacity)
         {
             if (kind == "INNER" && woStartSeq > 0)
             {
@@ -254,7 +289,7 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
         }
 
         transaction.Commit();
-        return new { box, members, count = members.Count, capacity, reused, canClose, nextExpectedMember };
+        return new { box, members, count = members.Count, capacity = boxCapacity, reused, canClose, nextExpectedMember };
     }
 
     private static void BindStockLabelForBox(DbConnection connection, string qr, string kind, string wo, string now)
@@ -544,24 +579,41 @@ public sealed class PackingService(TraceDb db, INgWorkflowService workflow, ICon
     public object WorkOrder(ProductionContextDto context)
     {
         var pole = context.PoleCode ?? string.Empty;
+        var woId = context.ActiveWorkOrderId ?? string.Empty;
         using var connection = db.OpenConnection();
-        var innerStockAvailable = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole;", ("@pole", pole));
-        var innerStockBound = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'BOUND' AND b.pole_code = @pole;", ("@pole", pole));
-        var outerStockAvailable = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole;", ("@pole", pole));
-        var outerStockBound = Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'BOUND' AND b.pole_code = @pole;", ("@pole", pole));
+        var innerStockAvailable = string.IsNullOrEmpty(woId)
+            ? Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole;", ("@pole", pole))
+            : Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.work_order_id = @woId;", ("@woId", woId));
+        var innerStockBound = string.IsNullOrEmpty(woId)
+            ? Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'BOUND' AND b.pole_code = @pole;", ("@pole", pole))
+            : Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'BOUND' AND b.work_order_id = @woId;", ("@woId", woId));
+        var outerStockAvailable = string.IsNullOrEmpty(woId)
+            ? Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole;", ("@pole", pole))
+            : Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.work_order_id = @woId;", ("@woId", woId));
+        var outerStockBound = string.IsNullOrEmpty(woId)
+            ? Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'BOUND' AND b.pole_code = @pole;", ("@pole", pole))
+            : Sql.ScalarLong(connection,
+                "SELECT COUNT(1) FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'BOUND' AND b.work_order_id = @woId;", ("@woId", woId));
 
         var innerCap = GetCapacity(context, "INNER");
         var outerCap = GetCapacity(context, "OUTER");
         var (expectedInnerBoxes, expectedOuterBoxes) = SerialSequenceRules.ComputeExpectedCounts(
             context.TargetQty ?? 0, innerCap, outerCap);
-        var nextInnerQr = Sql.ScalarText(connection,
-            "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;", ("@pole", pole));
-        var nextOuterQr = Sql.ScalarText(connection,
-            "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;", ("@pole", pole));
+        var nextInnerQr = (string.IsNullOrEmpty(woId) ? null : Sql.ScalarText(connection,
+                "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.work_order_id = @woId ORDER BY l.seq ASC LIMIT 1;", ("@woId", woId)))
+            ?? Sql.ScalarText(connection,
+                "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'INNER' AND l.status = 'AVAILABLE' AND b.work_order_id IS NULL AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;", ("@pole", pole));
+        var nextOuterQr = (string.IsNullOrEmpty(woId) ? null : Sql.ScalarText(connection,
+                "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.work_order_id = @woId ORDER BY l.seq ASC LIMIT 1;", ("@woId", woId)))
+            ?? Sql.ScalarText(connection,
+                "SELECT l.payload FROM ng_labels l JOIN label_batches b ON b.id = l.batch_id WHERE l.namespace = 'OUTER' AND l.status = 'AVAILABLE' AND b.work_order_id IS NULL AND b.pole_code = @pole ORDER BY l.seq ASC LIMIT 1;", ("@pole", pole));
         var woNum = context.ActiveWorkOrderNumber ?? string.Empty;
         var openInnerQr = string.IsNullOrEmpty(woNum) ? null : Sql.ScalarText(connection,
             "SELECT qr FROM packing_boxes WHERE kind = 'INNER' AND wo = @wo AND closed_at IS NULL LIMIT 1;", ("@wo", woNum));

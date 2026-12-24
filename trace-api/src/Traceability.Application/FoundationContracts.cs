@@ -68,7 +68,10 @@ public sealed class CallerPrincipal
         || Has(PermissionCatalog.AdminAccounts);
 
     public bool CanRecordRepair() =>
-        Has(PermissionCatalog.RepairRecord) || Has(PermissionCatalog.NgRecord);
+        Has(PermissionCatalog.RepairRecord);
+
+    public bool CanRecordNg() =>
+        Has(PermissionCatalog.NgRecord);
 
     public bool CanOperateStation(string stageCode) =>
         Has(PermissionCatalog.StationAll) || Has(PermissionCatalog.StationPermission(stageCode));
@@ -80,6 +83,7 @@ public sealed class CallerPrincipal
     public bool HasAnyFloorPermission() =>
         CanManageProduction()
         || HasAnyStationPermission()
+        || CanRecordNg()
         || CanRecordRepair()
         || Has(PermissionCatalog.ScanUnit)
         || Has(PermissionCatalog.ScanInner)
@@ -200,6 +204,7 @@ public sealed class MasterItemInput
     public string Name { get; set; } = string.Empty;
     public string? FamilyId { get; set; }
     public string? PoleId { get; set; }
+    public string? PlnCode { get; set; }
     public string? StageId { get; set; }
     public string? GroupCode { get; set; }
     public int? Seq { get; set; }
@@ -244,6 +249,11 @@ public sealed class WorkOrderDto
     public string SerialPrefix { get; set; } = string.Empty;
     public long StartSeq { get; set; } = 1;
     public int SeqDigits { get; set; } = 4;
+    public string ProductionDate { get; set; } = string.Empty;
+    public string BatchCode { get; set; } = string.Empty;
+    public string? IntBatchId { get; set; }
+    public string? InnerBatchId { get; set; }
+    public string? OuterBatchId { get; set; }
 }
 
 /// <summary>
@@ -272,6 +282,11 @@ public sealed class ProductionContextDto
     public string? ActiveWorkOrderSerialPrefix { get; set; }
     public long? ActiveWorkOrderStartSeq { get; set; }
     public int? ActiveWorkOrderSeqDigits { get; set; }
+    public string? ActiveWorkOrderProductionDate { get; set; }
+    public string? ActiveWorkOrderBatchCode { get; set; }
+    public string? ActiveWorkOrderIntBatchId { get; set; }
+    public string? ActiveWorkOrderInnerBatchId { get; set; }
+    public string? ActiveWorkOrderOuterBatchId { get; set; }
     public string? WorkOrderClient { get; set; }
     public string? ShippingReference { get; set; }
     public int? TargetQty { get; set; }
@@ -290,6 +305,8 @@ public sealed class WorkOrderInput
     public string? StartSeqText { get; set; }
     public long? StartSeq { get; set; }
     public int? SeqDigits { get; set; }
+    public string? ProductionDate { get; set; }
+    public string? BatchCode { get; set; }
 }
 
 public sealed class StartProductionInput

@@ -441,12 +441,25 @@ public sealed class MasterCatalogService : IMasterCatalogService
             throw FoundationErrors.BadRequest("SKU_POLE", "SKU wajib terkait Series/Pole pada keluarga produk yang sama.");
         }
 
+        var plnCode = string.Empty;
+        if (!string.IsNullOrWhiteSpace(input.PlnCode))
+        {
+            plnCode = PlnSerialRules.NormalizePlnMaterialCode(input.PlnCode)
+                ?? throw FoundationErrors.BadRequest("SKU_PLN_CODE",
+                    "Kode Material PLN harus 11 digit (0325000xxxx) atau 7 digit (325xxxx).");
+        }
+        else if (!string.IsNullOrWhiteSpace(input.Id))
+        {
+            plnCode = _store.FindSku(input.Id)?.PlnCode ?? string.Empty;
+        }
+
         _store.Upsert("product_skus", input.Id ?? string.Empty, new Dictionary<string, object?>
         {
             ["family_id"] = family.Id,
             ["pole_id"] = pole.Id,
             ["code"] = code,
             ["name"] = name,
+            ["pln_code"] = plnCode,
             ["status"] = EntityStatus.Normalize(input.Status),
         });
         SyncProjection();
@@ -623,14 +636,18 @@ public sealed class ProductionSessionService : IProductionSessionService
     private readonly MasterCatalogStore _catalog;
     private readonly AccountStore _accounts;
     private readonly IConfigService _config;
+    private readonly ILabelStockService _labelStock;
+    private readonly LabelStore _labelStore;
 
     public ProductionSessionService(ProductionStore store, MasterCatalogStore catalog,
-        AccountStore accounts, IConfigService config)
+        AccountStore accounts, IConfigService config, ILabelStockService labelStock, LabelStore labelStore)
     {
         _store = store;
         _catalog = catalog;
         _accounts = accounts;
         _config = config;
+        _labelStock = labelStock;
+        _labelStore = labelStore;
     }
 
     public ProductionContextDto? GetCurrent(string accountId, string? preferredLineId = null, bool strictLine = false)
@@ -747,9 +764,10 @@ public sealed class ProductionSessionService : IProductionSessionService
         };
 
         var workOrderNumbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var batchKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var draft in input.WorkOrders)
         {
-            var wo = NewWorkOrder(session.Id, draft, workOrderNumbers, pole.Name, pole.InnerCapacity);
+            var wo = NewWorkOrder(session.Id, draft, workOrderNumbers, batchKeys, sku.PlnCode);
             if (_store.ActiveWorkOrderNumberTakenElsewhere(session.Id, wo.Number))
             {
                 throw FoundationErrors.Conflict("WO_DUPLICATE",
@@ -765,6 +783,11 @@ public sealed class ProductionSessionService : IProductionSessionService
 
         // Satu Line hanya satu sesi produksi aktif; sesi lama di Line tersebut ditutup otomatis.
         _store.InsertSession(session);
+        foreach (var wo in session.WorkOrders)
+        {
+            GenerateWorkOrderLabels(caller, wo, pole.Code, pole.InnerCapacity, pole.OuterCapacity);
+        }
+
         if (string.IsNullOrWhiteSpace(caller.AssignedLineId))
         {
             _accounts.UpdateSelectedLine(caller.SessionId, line.Id);
@@ -786,17 +809,25 @@ public sealed class ProductionSessionService : IProductionSessionService
     public ProductionContextDto AddWorkOrder(CallerPrincipal caller, WorkOrderInput input, string? lineId = null)
     {
         var session = RequireTargetSession(caller, lineId);
-        var poleName = string.IsNullOrWhiteSpace(session.PoleName) ? "MCB" : session.PoleName;
+        var sku = _catalog.FindSku(session.SkuId);
         var innerCap = session.InnerCapacity > 0 ? session.InnerCapacity : 12;
+        var outerCap = session.OuterCapacity > 0 ? session.OuterCapacity : 10;
+        var poleCode = string.IsNullOrWhiteSpace(session.PoleCode) ? "1P" : session.PoleCode;
+        var existingBatches = session.WorkOrders
+            .Where(item => !string.IsNullOrWhiteSpace(item.ProductionDate) && !string.IsNullOrWhiteSpace(item.BatchCode))
+            .Select(item => $"{item.ProductionDate}|{item.BatchCode}")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var workOrder = NewWorkOrder(session.Id, input,
             new HashSet<string>(session.WorkOrders.Select(item => item.Number), StringComparer.OrdinalIgnoreCase),
-            poleName, innerCap);
+            existingBatches, sku?.PlnCode ?? string.Empty);
         if (_store.ActiveWorkOrderNumberTakenElsewhere(session.Id, workOrder.Number))
         {
             throw FoundationErrors.Conflict("WO_DUPLICATE",
                 $"Nomor WO \"{workOrder.Number}\" sedang aktif pada Line lain.");
         }
         _store.InsertWorkOrder(session.Id, workOrder);
+        GenerateWorkOrderLabels(caller, workOrder, poleCode, innerCap, outerCap);
         session.WorkOrders.Add(workOrder);
         return ToContext(session);
     }
@@ -830,7 +861,7 @@ public sealed class ProductionSessionService : IProductionSessionService
     }
 
     private WorkOrderRecord NewWorkOrder(string sessionId, WorkOrderInput input, HashSet<string> taken,
-        string poleName, int innerCapacity)
+        HashSet<string> batchKeys, string plnCode)
     {
         var number = (input.Number ?? string.Empty).Trim().ToUpperInvariant();
         if (number.Length == 0)
@@ -851,37 +882,44 @@ public sealed class ProductionSessionService : IProductionSessionService
             throw FoundationErrors.BadRequest("WO_CLIENT", "Klien WO wajib diisi.");
         }
 
-        if (input.TargetQty <= 0)
+        if (input.TargetQty is < 1 or > 9999)
         {
-            throw FoundationErrors.BadRequest("WO_TARGET", "Target WO harus bilangan pcs positif.");
+            throw FoundationErrors.BadRequest("WO_TARGET", "Target WO harus antara 1 sampai 9.999 pcs.");
         }
 
-        if (innerCapacity > 0 && input.TargetQty % innerCapacity != 0)
+        var rawDate = string.IsNullOrWhiteSpace(input.ProductionDate) ? Wib.IsoDate() : input.ProductionDate.Trim();
+        if (!DateOnly.TryParseExact(rawDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var prodDate))
         {
-            throw FoundationErrors.BadRequest("WO_TARGET_MULTIPLE",
-                $"Target WO ({input.TargetQty}) harus habis dibagi kapasitas 1 Inner Box {poleName} ({innerCapacity} unit/inner). " +
-                $"Contoh: {innerCapacity}, {innerCapacity * 2}, {innerCapacity * 3}.");
+            throw FoundationErrors.BadRequest("WO_PRODUCTION_DATE", "Tanggal produksi wajib format yyyy-MM-dd.");
+        }
+
+        var batchCode = string.IsNullOrWhiteSpace(input.BatchCode)
+            ? _labelStore.NextSuggestedBatchCode(rawDate)
+            : PlnSerialRules.NormalizeBatchCode(input.BatchCode)
+              ?? throw FoundationErrors.BadRequest("WO_BATCH_CODE", "Kode batch wajib format B01..B99.");
+
+        var batchKey = $"{rawDate}|{batchCode}";
+        if (batchKeys.Contains(batchKey)
+            || _store.BatchTakenOnDate(rawDate, batchCode)
+            || _labelStore.BatchExistsForDate(StockLabelRules.Internal, rawDate, batchCode))
+        {
+            throw FoundationErrors.Conflict("BATCH_DUPLICATE",
+                $"Batch {batchCode} pada tanggal {rawDate} sudah pernah digunakan. Pilih kode batch berikutnya.");
         }
 
         var serialPrefix = (input.SerialPrefix ?? string.Empty).Trim().ToUpperInvariant();
+        if (!string.IsNullOrWhiteSpace(plnCode))
+        {
+            serialPrefix = PlnSerialRules.BuildSerialPrefix(plnCode, prodDate);
+        }
 
         long startSeq;
         int seqDigits;
-        if (!string.IsNullOrWhiteSpace(input.StartSeqText))
+        var rawStart = string.IsNullOrWhiteSpace(input.StartSeqText) ? "0001" : input.StartSeqText;
+        if (!SerialSequenceRules.TryParseStartSeq(rawStart, out startSeq, out seqDigits, out var seqErr))
         {
-            if (!SerialSequenceRules.TryParseStartSeq(input.StartSeqText, out startSeq, out seqDigits, out var seqErr))
-            {
-                throw FoundationErrors.BadRequest("WO_SERIAL_START", seqErr);
-            }
-        }
-        else if (input.StartSeq is >= 1 && input.SeqDigits is >= 1 and <= 12)
-        {
-            startSeq = input.StartSeq.Value;
-            seqDigits = input.SeqDigits.Value;
-        }
-        else
-        {
-            throw FoundationErrors.BadRequest("WO_SERIAL_START", "Running number awal WO wajib diisi (contoh: 0001).");
+            throw FoundationErrors.BadRequest("WO_SERIAL_START", seqErr);
         }
 
         var snPattern = _config.GetConfig().SnPattern?.Trim() ?? string.Empty;
@@ -894,11 +932,18 @@ public sealed class ProductionSessionService : IProductionSessionService
                 || !System.Text.RegularExpressions.Regex.IsMatch(lastSn, regex))
             {
                 throw FoundationErrors.BadRequest("WO_SERIAL_PATTERN",
-                    $"Rentang serial WO ({firstSn} s/d {lastSn}) tidak sesuai pola SN aktif ({snPattern}).");
+                    $"Rentang serial WO ({firstSn} s/d {lastSn}) tidak sesuai pola SN PLN aktif ({snPattern}).");
             }
         }
 
+        if (serialPrefix.Length > 0 && _store.HasOverlappingSerialRange(serialPrefix, startSeq, startSeq + input.TargetQty - 1))
+        {
+            throw FoundationErrors.Conflict("WO_SERIAL_OVERLAP",
+                $"Rentang serial {serialPrefix} #{startSeq}..#{startSeq + input.TargetQty - 1} bertabrakan dengan WO lain.");
+        }
+
         taken.Add(number);
+        batchKeys.Add(batchKey);
         return new WorkOrderRecord
         {
             Id = Guid.NewGuid().ToString("N"),
@@ -910,8 +955,57 @@ public sealed class ProductionSessionService : IProductionSessionService
             SerialPrefix = serialPrefix,
             StartSeq = startSeq,
             SeqDigits = seqDigits,
+            ProductionDate = rawDate,
+            BatchCode = batchCode,
             CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
         };
+    }
+
+    private void GenerateWorkOrderLabels(CallerPrincipal caller, WorkOrderRecord wo, string poleCode, int innerCap, int outerCap)
+    {
+        var (innerCount, outerCount) = SerialSequenceRules.ComputeExpectedCounts(wo.TargetQty, innerCap, outerCap);
+        var intResult = _labelStock.Generate(caller, new GenerateBatchInput
+        {
+            Namespace = StockLabelRules.Internal,
+            Quantity = wo.TargetQty,
+            ProductionDate = wo.ProductionDate,
+            BatchCode = wo.BatchCode,
+            WorkOrderId = wo.Id,
+            WorkOrderNumber = wo.Number,
+            Note = $"Auto WO {wo.Number} ({wo.ProductionDate} {wo.BatchCode})",
+            IdempotencyKey = $"AUTO-WO-{wo.Id}-INT",
+        });
+
+        var innerResult = _labelStock.Generate(caller, new GenerateBatchInput
+        {
+            Namespace = StockLabelRules.Inner,
+            Quantity = innerCount,
+            Pole = poleCode,
+            ProductionDate = wo.ProductionDate,
+            BatchCode = wo.BatchCode,
+            WorkOrderId = wo.Id,
+            WorkOrderNumber = wo.Number,
+            Note = $"Auto WO {wo.Number} ({wo.ProductionDate} {wo.BatchCode})",
+            IdempotencyKey = $"AUTO-WO-{wo.Id}-INNER",
+        });
+
+        var outerResult = _labelStock.Generate(caller, new GenerateBatchInput
+        {
+            Namespace = StockLabelRules.Outer,
+            Quantity = outerCount,
+            Pole = poleCode,
+            ProductionDate = wo.ProductionDate,
+            BatchCode = wo.BatchCode,
+            WorkOrderId = wo.Id,
+            WorkOrderNumber = wo.Number,
+            Note = $"Auto WO {wo.Number} ({wo.ProductionDate} {wo.BatchCode})",
+            IdempotencyKey = $"AUTO-WO-{wo.Id}-OUTER",
+        });
+
+        wo.IntBatchId = intResult.Batch.Id;
+        wo.InnerBatchId = innerResult.Batch.Id;
+        wo.OuterBatchId = outerResult.Batch.Id;
+        _store.UpdateWorkOrderBatches(wo.Id, wo.IntBatchId, wo.InnerBatchId, wo.OuterBatchId);
     }
 
     private static WorkOrderRecord MatchWorkOrder(ProductionSessionRecord session, string numberOrId)
@@ -949,6 +1043,11 @@ public sealed class ProductionSessionService : IProductionSessionService
             ActiveWorkOrderSerialPrefix = active?.SerialPrefix,
             ActiveWorkOrderStartSeq = active?.StartSeq,
             ActiveWorkOrderSeqDigits = active?.SeqDigits,
+            ActiveWorkOrderProductionDate = active?.ProductionDate,
+            ActiveWorkOrderBatchCode = active?.BatchCode,
+            ActiveWorkOrderIntBatchId = active?.IntBatchId,
+            ActiveWorkOrderInnerBatchId = active?.InnerBatchId,
+            ActiveWorkOrderOuterBatchId = active?.OuterBatchId,
             WorkOrderClient = active?.Client,
             ShippingReference = active?.ShippingReference,
             TargetQty = active?.TargetQty,
@@ -964,6 +1063,11 @@ public sealed class ProductionSessionService : IProductionSessionService
                 SerialPrefix = item.SerialPrefix,
                 StartSeq = item.StartSeq,
                 SeqDigits = item.SeqDigits,
+                ProductionDate = item.ProductionDate,
+                BatchCode = item.BatchCode,
+                IntBatchId = item.IntBatchId,
+                InnerBatchId = item.InnerBatchId,
+                OuterBatchId = item.OuterBatchId,
             }).ToList(),
         };
     }

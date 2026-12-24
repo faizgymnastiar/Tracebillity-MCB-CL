@@ -260,8 +260,32 @@ public sealed class LabelStockService : ILabelStockService
                 throw FoundationErrors.BadRequest("LABEL_POLE", $"Pole {pole} tidak aktif di Master Produksi.");
         }
 
+        var productionDate = (input.ProductionDate ?? string.Empty).Trim();
+        var batchCode = string.IsNullOrWhiteSpace(input.BatchCode)
+            ? string.Empty
+            : PlnSerialRules.NormalizeBatchCode(input.BatchCode)
+              ?? throw FoundationErrors.BadRequest("BATCH_CODE", "Format kode batch harus B01..B99.");
+
+        if (!string.IsNullOrWhiteSpace(productionDate) &&
+            !DateOnly.TryParseExact(productionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+        {
+            throw FoundationErrors.BadRequest("PRODUCTION_DATE", "Format tanggal produksi harus yyyy-MM-dd.");
+        }
+
+        if (productionDate.Length > 0 && batchCode.Length == 0)
+        {
+            batchCode = _store.NextSuggestedBatchCode(productionDate);
+        }
+        else if (productionDate.Length == 0 && batchCode.Length > 0)
+        {
+            productionDate = Wib.IsoDate();
+        }
+
         var note = TrimNote(input.Note);
-        var requestHash = BuildRequestHash(canonical + (pole.Length > 0 ? ":" + pole : ""), quantity, note);
+        var requestHash = BuildRequestHash(
+            canonical + (pole.Length > 0 ? ":" + pole : "") + (productionDate.Length > 0 ? ":" + productionDate + ":" + batchCode : ""),
+            quantity,
+            note);
 
         AssertSequenceSafe(canonical);
 
@@ -269,7 +293,8 @@ public sealed class LabelStockService : ILabelStockService
         try
         {
             allocation = _store.Allocate(canonical, quantity, note, idempotencyKey, requestHash,
-                caller.AccountId, DisplayActor(caller), pole);
+                caller.AccountId, DisplayActor(caller), pole,
+                productionDate, batchCode, input.WorkOrderId, (input.WorkOrderNumber ?? string.Empty).Trim());
         }
         catch (SequenceReuseDetectedException exception)
         {
@@ -680,6 +705,10 @@ public sealed class LabelStockService : ILabelStockService
         LastSeq = record.LastSeq,
         Note = record.Note,
         PoleCode = record.PoleCode,
+        ProductionDate = record.ProductionDate,
+        BatchCode = record.BatchCode,
+        WorkOrderId = record.WorkOrderId,
+        WorkOrderNumber = record.WorkOrderNumber,
         CreatedByAccountId = record.CreatedByAccountId,
         CreatedByName = record.CreatedByName,
         CreatedAtUtc = record.CreatedAtUtc,

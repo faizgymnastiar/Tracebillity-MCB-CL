@@ -38,22 +38,22 @@ public static class PermissionCatalog
 
     public static readonly string[] SelectableBase =
     {
-        ProductionManage, StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        ProductionManage, StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
         PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
 
     public static readonly string[] All =
     {
-        ProductionManage, StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
-        NgRecord, PrintManage, HistoryRead, AdminMaster, AdminAccounts,
+        ProductionManage, StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
 
     public static readonly Dictionary<string, string> Labels = new(StringComparer.Ordinal)
     {
         [ProductionManage] = "Kelola Sesi Produksi & WO Line",
-        [StationAll] = "Scan Semua Station Inspeksi",
-        [RepairRecord] = "Operator Repair Unit NG",
-        [NgRecord] = "Operator Repair Unit NG (Legacy)",
+        [StationAll] = "Scan OK Semua Station Inspeksi",
+        [NgRecord] = "Operator Pos Scan NG",
+        [RepairRecord] = "Operator Pos Repair Unit",
         [ScanUnit] = "Pairing ID Internal & Serial Number PLN",
         [ScanInner] = "Scan Packing Inner Box",
         [ScanOuter] = "Scan Packing Outer Box",
@@ -63,16 +63,16 @@ public static class PermissionCatalog
         [AdminAccounts] = "Kelola Akun & Izin",
     };
 
-    /// <summary>Hak produksi inti: station, repair, pairing SN, inner, dan outer.</summary>
+    /// <summary>Hak produksi inti: station, pos NG, repair, pairing SN, inner, dan outer.</summary>
     public static readonly string[] CoreScan =
     {
-        StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
     };
 
     /// <summary>Hak bawaan untuk akun admin yang diprovisioning.</summary>
     public static readonly string[] AdminDefaults =
     {
-        ProductionManage, StationAll, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        ProductionManage, StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
         PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
 
@@ -169,6 +169,7 @@ public sealed class SkuRecord
     public string PoleId { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
+    public string PlnCode { get; set; } = string.Empty;
     public string Status { get; set; } = EntityStatus.Active;
 }
 
@@ -223,6 +224,11 @@ public sealed class WorkOrderRecord
     public string SerialPrefix { get; set; } = string.Empty;
     public long StartSeq { get; set; } = 1;
     public int SeqDigits { get; set; } = 4;
+    public string ProductionDate { get; set; } = string.Empty;
+    public string BatchCode { get; set; } = string.Empty;
+    public string? IntBatchId { get; set; }
+    public string? InnerBatchId { get; set; }
+    public string? OuterBatchId { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;
 }
 

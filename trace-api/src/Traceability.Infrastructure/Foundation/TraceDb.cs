@@ -20,7 +20,7 @@ public sealed class TraceDbOptions
     public int SessionLifetimeHours { get; set; } = 12;
 
     /// <summary>Fase 2: batas terukur jumlah label per permintaan generate/job cetak.</summary>
-    public int LabelMaxPerRequest { get; set; } = 500;
+    public int LabelMaxPerRequest { get; set; } = 5000;
 
     /// <summary>Fase 3: batas percobaan rework per unit (default tiga, SSOT §5).</summary>
     public int NgMaxAttempts { get; set; } = 3;
