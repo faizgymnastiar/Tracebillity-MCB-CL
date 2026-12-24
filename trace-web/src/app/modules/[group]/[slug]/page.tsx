@@ -34,6 +34,7 @@ interface ModulePageProps {
 const VALID_SLUGS = [
   'station',
   'repair',
+  'final-inspection',
   'pairing-sn',
   'scan-ng',
   'rework',
@@ -48,10 +49,10 @@ const VALID_SLUGS = [
   'packing',
 ];
 
-const NG_VIEW_BY_SLUG: Record<'scan-ng' | 'repair' | 'pairing-sn', NgWorkspaceView> = {
+const NG_VIEW_BY_SLUG: Record<'scan-ng' | 'repair' | 'final-inspection', NgWorkspaceView> = {
   'scan-ng': 'ng',
   repair: 'repair',
-  'pairing-sn': 'pairing',
+  'final-inspection': 'pairing',
 };
 
 function firstValue(value: string | string[] | undefined): string {
@@ -78,7 +79,7 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
 
   if (slug === 'quarantine') redirect('/modules/traceability/scan-ng');
   if (slug === 'rework') redirect('/modules/traceability/repair');
-  if (slug === 'ok-akhir') redirect('/modules/traceability/pairing-sn');
+  if (slug === 'ok-akhir' || slug === 'pairing-sn') redirect('/modules/traceability/final-inspection');
 
   const [session, config, health, context] = await Promise.all([
     getTraceSession(),
@@ -89,7 +90,7 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
   const { profile, remote } = session;
   if (!profile.authenticated || remote?.mustChangePassword) redirect('/login');
 
-  if (slug === 'scan' && remote) redirect('/modules/traceability/pairing-sn');
+  if (slug === 'scan' && remote) redirect('/modules/traceability/final-inspection');
 
   if (slug === 'station') {
     const stations = config.ngStations.filter((st) => st.id.toUpperCase() !== 'ST-09');
@@ -144,10 +145,10 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
     );
   }
 
-  // Fase 3: layar Pos Scan NG, Pos Repair, dan Pairing ID & SN sebagai menu mandiri.
-  if (slug === 'scan-ng' || slug === 'repair' || slug === 'pairing-sn') {
+  // Fase 3: layar Pos Scan NG, Pos Repair, dan Final Station Inspection sebagai menu mandiri.
+  if (slug === 'scan-ng' || slug === 'repair' || slug === 'final-inspection') {
     const allowed =
-      slug === 'pairing-sn'
+      slug === 'final-inspection'
         ? profile.permissions.includes('scan.unit')
         : slug === 'scan-ng'
           ? profile.permissions.includes('ng.record')
@@ -163,7 +164,11 @@ export default async function ModulePage({ params, searchParams }: ModulePagePro
         view={NG_VIEW_BY_SLUG[slug]}
         pageTitle={getNavLabelBySlug(
           slug,
-          slug === 'scan-ng' ? 'Pos Scan NG' : slug === 'repair' ? 'Pos Repair' : 'Pairing ID & SN',
+          slug === 'scan-ng'
+            ? 'Pos Scan NG'
+            : slug === 'repair'
+              ? 'Pos Repair'
+              : 'Final Station Inspection',
         )}
         initialRef={firstValue(query.ref)}
         initialSummary={summary}

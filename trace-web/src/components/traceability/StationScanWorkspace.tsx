@@ -184,7 +184,7 @@ export function StationScanWorkspace({
         }
       />
 
-      {allowedStations.length > 1 ? (
+      {(allowedStations.length + (permissions.includes('scan.unit') ? 1 : 0)) > 1 ? (
         <div className="seg-tabs" aria-label="Pindah station">
           {allowedStations.map((st) => (
             <Link
@@ -195,6 +195,11 @@ export function StationScanWorkspace({
               {st.code}
             </Link>
           ))}
+          {permissions.includes('scan.unit') ? (
+            <Link href="/modules/traceability/final-inspection" className="seg-tab">
+              Final Inspection
+            </Link>
+          ) : null}
         </div>
       ) : null}
 

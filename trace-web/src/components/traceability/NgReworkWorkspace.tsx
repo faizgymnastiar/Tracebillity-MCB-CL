@@ -52,21 +52,21 @@ interface QueueProps {
 
 const VIEW_META: Record<NgWorkspaceView, { eyebrow: string; description: string; panelTitle: string; hint: string }> = {
   ng: {
-    eyebrow: 'Traceability • Pos Scan NG',
+    eyebrow: 'Pos Karantina NG',
     description: 'Catat unit NG yang disisihkan dari line dengan ID Internal, asal station, dan defect-nya.',
-    panelTitle: 'Pos Scan NG',
+    panelTitle: 'Input Pencatatan Unit NG',
     hint: 'Pilih asal station & defect, lalu pindai ID Internal unit NG.',
   },
   repair: {
-    eyebrow: 'Traceability • Pos Repair',
+    eyebrow: 'Pos Perbaikan Unit',
     description: 'Catat penyelesaian repair unit NG sebelum dikembalikan ke station gagalnya pada WO yang sama.',
-    panelTitle: 'Repair Selesai',
+    panelTitle: 'Input Penyelesaian Repair',
     hint: 'Setiap repair menambah satu percobaan; unit kembali ke station tempat NG terakhir.',
   },
   pairing: {
-    eyebrow: 'Traceability • Gerbang Akhir',
-    description: 'Pasangkan ID Internal yang sudah lulus semua station dengan Serial Number PLN.',
-    panelTitle: 'Pairing ID Internal & SN PLN',
+    eyebrow: 'Station Inspeksi Akhir • Pasca ST-08 Laser QR',
+    description: 'Validasi OK akhir dan pasangkan ID Internal yang sudah lulus ST-08 dengan Serial Number PLN.',
+    panelTitle: 'Final Station Inspection — Scan OK & Pairing SN PLN',
     hint: 'Pindai ID Internal (INT:) lalu Serial Number PLN (urut +1).',
   },
 };
@@ -365,7 +365,9 @@ export function NgReworkWorkspace({
   const readyList = summary.readyPairing ?? [];
   const headerBadge =
     view === 'pairing' ? (
-      <StatusBadge tone="ok">{formatNumber(summary.counts.okFinalToday)} pairing hari ini</StatusBadge>
+      <StatusBadge tone="ok">{formatNumber(summary.counts.okFinalToday)} lulus final hari ini</StatusBadge>
+    ) : view === 'ng' ? (
+      <StatusBadge tone="ng">{formatNumber(summary.counts.ngEventsToday)} kejadian NG hari ini</StatusBadge>
     ) : (
       <StatusBadge tone="rework">{formatNumber(summary.counts.quarantine)} menunggu repair</StatusBadge>
     );
@@ -420,34 +422,76 @@ export function NgReworkWorkspace({
         </div>
       )}
 
-      <div className="kpis">
-        <KpiCard
-          label="Menunggu Repair"
-          value={formatNumber(summary.counts.quarantine)}
-          meta="Unit NG dari station"
-          tone="ng"
-          highlight={view === 'repair'}
-        />
-        <KpiCard
-          label="Uji Ulang Station"
-          value={formatNumber(summary.counts.retest)}
-          meta="Selesai repair, kembali ke station"
-          tone="rework"
-        />
-        <KpiCard
-          label="Siap Pairing SN"
-          value={formatNumber(summary.counts.readyPairing ?? readyList.length)}
-          meta="Lulus semua station inspeksi"
-          tone="ok"
-          highlight={view === 'pairing'}
-        />
-        <KpiCard
-          label="Pairing Hari Ini"
-          value={formatNumber(summary.counts.okFinalToday)}
-          meta="Siap masuk Packing Inner (WIB)"
-          tone="ok"
-        />
-      </div>
+      {view === 'ng' ? (
+        <div className="kpis">
+          <KpiCard
+            label="Kejadian NG Hari Ini"
+            value={formatNumber(summary.counts.ngEventsToday)}
+            meta="Pencatatan di Pos Scan NG (WIB)"
+            tone="ng"
+            highlight
+          />
+          <KpiCard
+            label="Unit NG Aktif"
+            value={formatNumber(summary.counts.quarantine)}
+            meta="Menunggu proses di Pos Repair"
+            tone="ng"
+          />
+          <KpiCard
+            label="Tahan QC"
+            value={formatNumber(summary.qcHold.length)}
+            meta={`Mencapai batas ${summary.maxAttempts}x repair`}
+            tone="rework"
+          />
+        </div>
+      ) : null}
+
+      {view === 'repair' ? (
+        <div className="kpis">
+          <KpiCard
+            label="Menunggu Repair"
+            value={formatNumber(summary.counts.quarantine)}
+            meta="Unit NG dari Pos Scan NG"
+            tone="ng"
+            highlight
+          />
+          <KpiCard
+            label="Selesai Repair Hari Ini"
+            value={formatNumber(summary.counts.reworkToday)}
+            meta="Total perbaikan hari ini (WIB)"
+            tone="rework"
+          />
+          <KpiCard
+            label="Menunggu Uji Ulang Station"
+            value={formatNumber(summary.counts.retest)}
+            meta="Kembali ke station tempat NG terakhir"
+            tone="ok"
+          />
+        </div>
+      ) : null}
+
+      {view === 'pairing' ? (
+        <div className="kpis">
+          <KpiCard
+            label="Siap Final Inspection"
+            value={formatNumber(summary.counts.readyPairing ?? readyList.length)}
+            meta="Lulus ST-08 Laser QR"
+            tone="ok"
+            highlight
+          />
+          <KpiCard
+            label="Lulus Final Hari Ini"
+            value={formatNumber(summary.counts.okFinalToday)}
+            meta="Siap masuk Packing Inner (WIB)"
+            tone="ok"
+          />
+          <KpiCard
+            label="Progress WO Aktif"
+            value={`${formatNumber(summary.activeWoOkCount ?? 0)} / ${formatNumber(summary.activeWoTargetQty ?? 0)}`}
+            meta={production?.activeWorkOrderNumber ?? 'Belum ada WO aktif'}
+          />
+        </div>
+      ) : null}
 
       {alert ? (
         <div className={cn('scan-alert', alert.tone)} role="status">
@@ -649,7 +693,7 @@ export function NgReworkWorkspace({
                   className="btn-primary"
                   disabled={busy || !production || !okLabel.trim() || !okSerial.trim()}
                 >
-                  <Icon name="check" size={14} /> Simpan Pairing
+                  <Icon name="check" size={14} /> Simpan Final OK &amp; Pairing
                 </button>
               </form>
               <p className="helper" style={{ marginTop: 12 }}>
@@ -664,10 +708,10 @@ export function NgReworkWorkspace({
           {view === 'ng' ? (
             <>
               <UnitQueue
-                title="Antrean Menunggu Repair"
+                title="Daftar Unit NG Terdaftar"
                 units={summary.quarantine}
                 tone="ng"
-                empty="Belum ada unit NG di Pos Repair."
+                empty="Belum ada unit NG terdaftar."
               />
               <UnitQueue
                 title="Tahan QC"
@@ -685,7 +729,7 @@ export function NgReworkWorkspace({
                 units={summary.quarantine}
                 tone="ng"
                 empty="Tidak ada unit menunggu repair."
-                actionLabel="Isi form"
+                actionLabel="Pilih"
                 onAction={fillRepairForm}
               />
               <UnitQueue
@@ -694,32 +738,18 @@ export function NgReworkWorkspace({
                 tone="rework"
                 empty="Tidak ada unit menunggu uji ulang station."
               />
-              <UnitQueue
-                title="Tahan QC"
-                units={summary.qcHold}
-                tone="ng"
-                empty="Tidak ada unit tertahan QC."
-              />
             </>
           ) : null}
 
           {view === 'pairing' ? (
-            <>
-              <UnitQueue
-                title="Siap Pairing ID & SN"
-                units={readyList}
-                tone="ok"
-                empty="Belum ada unit yang lulus semua station dan menunggu Pairing SN."
-                actionLabel="Pilih"
-                onAction={fillPairingForm}
-              />
-              <UnitQueue
-                title="Tahan QC"
-                units={summary.qcHold}
-                tone="ng"
-                empty="Tidak ada unit tertahan QC."
-              />
-            </>
+            <UnitQueue
+              title="Antrean Siap Final Inspection"
+              units={readyList}
+              tone="ok"
+              empty="Belum ada unit yang lulus ST-08 dan menunggu Final Station Inspection."
+              actionLabel="Pilih"
+              onAction={fillPairingForm}
+            />
           ) : null}
         </div>
       </section>

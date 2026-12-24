@@ -251,7 +251,7 @@ public sealed class NgWorkflowService : INgWorkflowService
 
         var ready = nextStage is null;
         var msg = ready
-            ? $"Unit {savedUnit.LabelPayload ?? label.Payload} lulus station akhir {stage.Code} ({stage.Name}). Siap Pairing ID Internal + SN PLN."
+            ? $"Unit {savedUnit.LabelPayload ?? label.Payload} lulus {stage.Code} ({stage.Name}). Siap Final Station Inspection."
             : $"Unit {savedUnit.LabelPayload ?? label.Payload} OK di {stage.Code} ({stage.Name}). Lanjut ke {nextStage!.Code} ({nextStage.Name}).";
 
         return new RecordStationOkResultDto
@@ -513,7 +513,7 @@ public sealed class NgWorkflowService : INgWorkflowService
         if (string.IsNullOrWhiteSpace(context.ActiveWorkOrderNumber))
         {
             throw FoundationErrors.Conflict("NO_ACTIVE_WO",
-                "Pilih WO aktif pada sesi produksi sebelum melakukan Pairing ID & SN.");
+                "Pilih WO aktif pada sesi produksi sebelum melakukan Final Station Inspection.");
         }
 
         var operation = OperationOkRework;

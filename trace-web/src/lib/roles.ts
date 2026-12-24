@@ -28,7 +28,7 @@ export const ROLE_PRESETS: RolePreset[] = [
   { label: 'Operator Semua Station (Scan OK)', permissions: ['station.all'] },
   { label: 'Operator Pos Scan NG', permissions: ['ng.record'] },
   { label: 'Operator Pos Repair', permissions: ['repair.record'] },
-  { label: 'Operator Pairing ID & SN', permissions: ['scan.unit'] },
+  { label: 'Operator Final Station Inspection', permissions: ['scan.unit'] },
   { label: 'Operator Packing Inner', permissions: ['scan.inner'] },
   { label: 'Operator Packing Outer', permissions: ['scan.outer'] },
   { label: 'Petugas Generate ID', permissions: ['print.manage'] },

@@ -54,7 +54,7 @@ public static class PermissionCatalog
         [StationAll] = "Scan OK Semua Station Inspeksi",
         [NgRecord] = "Operator Pos Scan NG",
         [RepairRecord] = "Operator Pos Repair Unit",
-        [ScanUnit] = "Pairing ID Internal & Serial Number PLN",
+        [ScanUnit] = "Final Station Inspection (Pairing ID & SN PLN)",
         [ScanInner] = "Scan Packing Inner Box",
         [ScanOuter] = "Scan Packing Outer Box",
         [PrintManage] = "Generate & Cetak ID (Internal / Box)",
