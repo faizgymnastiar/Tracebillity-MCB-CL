@@ -64,8 +64,8 @@ public static class ServiceRegistration
                 ? hours
                 : 12,
             LabelMaxPerRequest = int.TryParse(configuration["Trace:Labels:MaxPerRequest"], out var maxLabels) && maxLabels > 0
-                ? maxLabels
-                : 5000,
+                ? Math.Max(maxLabels, 10000)
+                : 10000,
             LabelLedgerPath = Nullify(configuration["Trace:Labels:LedgerPath"]),
             NgMaxAttempts = int.TryParse(configuration["Trace:Ng:MaxAttempts"], out var maxAttempts) && maxAttempts > 0
                 ? maxAttempts

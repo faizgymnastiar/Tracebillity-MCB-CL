@@ -255,6 +255,13 @@ export function ProductionDesk() {
       return;
     }
     const activeNumber = toInput(drafts.find((item) => item.key === activeKey) ?? drafts[0]);
+    const effectiveShiftId = shiftId || shiftChoices[0]?.id || '';
+    const effectiveLineId = lineId || lockedLineId || lineChoices[0]?.id || '';
+    const effectiveSkuId = selectedSku?.id || skuId || '';
+    if (!effectiveShiftId || !effectiveLineId || !effectiveSkuId) {
+      setError('Shift, Line, dan Model/SKU wajib dipilih sebelum memulai produksi.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -262,10 +269,10 @@ export function ProductionDesk() {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          shiftId,
-          lineId,
-          poleId: poleId || undefined,
-          skuId,
+          shiftId: effectiveShiftId,
+          lineId: effectiveLineId,
+          poleId: selectedPole?.id || poleId || undefined,
+          skuId: effectiveSkuId,
           workOrders,
           activeWorkOrderNumber: activeNumber.number || workOrders[0].number,
         }),
@@ -753,6 +760,7 @@ export function ProductionDesk() {
                 <Icon name="close" size={14} />
               </button>
             </div>
+            {error ? <div className="scan-alert error" style={{ marginBottom: 12 }}>{error}</div> : null}
 
             {!catalog ? (
               <EmptyState>Master produksi belum tersedia. Pastikan backend berjalan dan migrasi sudah diterapkan.</EmptyState>
@@ -889,7 +897,22 @@ export function ProductionDesk() {
                   style={{ borderColor: '#cbd5e1', color: '#161b41', marginTop: 4 }}
                   onClick={() => {
                     const key = Math.max(...drafts.map((item) => item.key)) + 1;
-                    setDrafts((items) => [...items, emptyDraft(key)]);
+                    const last = drafts[drafts.length - 1];
+                    const nextNum = Number.parseInt(last?.batchCode.replace(/^B/i, '') ?? '1', 10);
+                    const nextBatch = Number.isFinite(nextNum) && nextNum >= 1
+                      ? `B${String(nextNum + 1).padStart(2, '0')}`
+                      : 'B02';
+                    const prevStart = Number.parseInt(last?.startSeqText ?? '1', 10) || 1;
+                    const prevQty = Number.parseInt(last?.targetQty ?? '0', 10) || 0;
+                    const digits = Math.max(4, (last?.startSeqText ?? '0001').trim().length);
+                    const nextStart = String(prevStart + prevQty).padStart(digits, '0');
+                    setDrafts((items) => [
+                      ...items,
+                      {
+                        ...emptyDraft(key, last?.targetQty ?? '1950', last?.productionDate ?? getIsoDate(), nextBatch),
+                        startSeqText: nextStart,
+                      },
+                    ]);
                   }}>
                   <b aria-hidden="true" style={{ marginRight: 6 }}>+</b> Tambah WO
                 </button>

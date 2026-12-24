@@ -147,7 +147,8 @@ public sealed class LabelStore
         using var connection = _db.OpenConnection();
         var used = Sql.ReadList(connection,
             "SELECT DISTINCT batch_code FROM (" +
-            "  SELECT batch_code FROM work_orders WHERE production_date = @date AND batch_code <> '' " +
+            "  SELECT w.batch_code FROM work_orders w WHERE w.production_date = @date AND w.batch_code <> '' " +
+            "  AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM ok_scans o WHERE o.work_order_id = w.id)) " +
             "  UNION ALL " +
             "  SELECT batch_code FROM label_batches WHERE production_date = @date AND batch_code <> ''" +
             ") t;",

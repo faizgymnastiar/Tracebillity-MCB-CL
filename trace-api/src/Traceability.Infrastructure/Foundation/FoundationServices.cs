@@ -783,9 +783,17 @@ public sealed class ProductionSessionService : IProductionSessionService
 
         // Satu Line hanya satu sesi produksi aktif; sesi lama di Line tersebut ditutup otomatis.
         _store.InsertSession(session);
-        foreach (var wo in session.WorkOrders)
+        try
         {
-            GenerateWorkOrderLabels(caller, wo, pole.Code, pole.InnerCapacity, pole.OuterCapacity);
+            foreach (var wo in session.WorkOrders)
+            {
+                GenerateWorkOrderLabels(caller, wo, pole.Code, pole.InnerCapacity, pole.OuterCapacity);
+            }
+        }
+        catch
+        {
+            _store.DeleteSessionCascade(session.Id);
+            throw;
         }
 
         if (string.IsNullOrWhiteSpace(caller.AssignedLineId))
@@ -827,7 +835,15 @@ public sealed class ProductionSessionService : IProductionSessionService
                 $"Nomor WO \"{workOrder.Number}\" sedang aktif pada Line lain.");
         }
         _store.InsertWorkOrder(session.Id, workOrder);
-        GenerateWorkOrderLabels(caller, workOrder, poleCode, innerCap, outerCap);
+        try
+        {
+            GenerateWorkOrderLabels(caller, workOrder, poleCode, innerCap, outerCap);
+        }
+        catch
+        {
+            _store.DeleteWorkOrder(workOrder.Id);
+            throw;
+        }
         session.WorkOrders.Add(workOrder);
         return ToContext(session);
     }

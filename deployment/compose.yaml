@@ -1,4 +1,4 @@
-name: lelco-traceability
+commitname: lelco-traceability
 
 # Jalankan dari folder ini:  docker compose up -d --build
 # Port publik hanya lewat nginx (8080). trace-api & trace-web tetap di network internal.
@@ -40,7 +40,7 @@ services:
       Trace__BootstrapAdmin__Password: ${TRACE_BOOTSTRAP_PASSWORD:-}
       # Stok label Fase 2 — batas jumlah label per permintaan generate/job cetak, dan
       # lokasi catatan penerbitan (ledger) yang disimpan DI LUAR file basis data.
-      Trace__Labels__MaxPerRequest: ${TRACE_LABEL_MAX_PER_REQUEST:-500}
+      Trace__Labels__MaxPerRequest: ${TRACE_LABEL_MAX_PER_REQUEST:-10000}
       Trace__Labels__LedgerPath: ${TRACE_LABEL_LEDGER_PATH:-/var/lib/trace-labels/label-issuance.log}
       # Fase 3 — batas percobaan rework per unit (default 3). Unit yang mencapai
       # batas ini masuk Tahan QC dan diblokir dari packing sampai disposisi QC.

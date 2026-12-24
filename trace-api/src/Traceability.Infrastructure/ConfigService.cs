@@ -78,6 +78,21 @@ public sealed class ConfigService : IConfigService
                     ? PlnSerialRules.DefaultSnPattern
                     : fallbackSerialPattern.Trim();
             }
+
+            // Pastikan pola SN lama tidak menolak format PLN resmi R01.
+            const string sampleOfficialSn = "PLN032500001020622026M150001";
+            try
+            {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(
+                        sampleOfficialSn, $@"\A(?:{state.Config.SnPattern})\z"))
+                {
+                    state.Config.SnPattern = PlnSerialRules.DefaultSnPattern;
+                }
+            }
+            catch (ArgumentException)
+            {
+                state.Config.SnPattern = PlnSerialRules.DefaultSnPattern;
+            }
         }
     }
 
