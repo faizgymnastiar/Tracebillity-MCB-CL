@@ -655,7 +655,7 @@ public sealed class ProductionStore
         return Sql.ScalarLong(connection,
             "SELECT COUNT(1) FROM work_orders w " +
             "WHERE w.production_date = @date AND upper(w.batch_code) = upper(@batch) " +
-            "AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM ok_scans o WHERE o.work_order_id = w.id));",
+            "AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id));",
             ("@date", productionDate), ("@batch", batchCode)) > 0;
     }
 
@@ -667,7 +667,7 @@ public sealed class ProductionStore
             "SELECT COUNT(1) FROM work_orders w " +
             "WHERE upper(w.serial_prefix) = upper(@prefix) " +
             "AND w.start_seq <= @endSeq AND (w.start_seq + w.target_qty - 1) >= @startSeq " +
-            "AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM ok_scans o WHERE o.work_order_id = w.id));",
+            "AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id));",
             ("@prefix", serialPrefix), ("@startSeq", startSeq), ("@endSeq", endSeq)) > 0;
     }
 
@@ -677,7 +677,7 @@ public sealed class ProductionStore
         using var transaction = Sql.BeginWrite(connection);
         Sql.Execute(connection,
             "DELETE FROM work_orders WHERE session_id = @sid " +
-            "AND NOT EXISTS (SELECT 1 FROM ok_scans o WHERE o.work_order_id = work_orders.id);",
+            "AND NOT EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = work_orders.id);",
             ("@sid", sessionId));
         Sql.Execute(connection,
             "DELETE FROM production_sessions WHERE id = @sid " +
@@ -691,7 +691,7 @@ public sealed class ProductionStore
         using var connection = _db.OpenConnection();
         Sql.Execute(connection,
             "DELETE FROM work_orders WHERE id = @id " +
-            "AND NOT EXISTS (SELECT 1 FROM ok_scans o WHERE o.work_order_id = work_orders.id);",
+            "AND NOT EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = work_orders.id);",
             ("@id", workOrderId));
     }
 
