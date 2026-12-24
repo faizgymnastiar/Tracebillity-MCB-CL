@@ -1,4 +1,4 @@
-commitname: lelco-traceability
+name: lelco-traceability
 
 # Jalankan dari folder ini:  docker compose up -d --build
 # Port publik hanya lewat nginx (8080). trace-api & trace-web tetap di network internal.
