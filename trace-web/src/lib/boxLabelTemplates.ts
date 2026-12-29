@@ -7,6 +7,8 @@ export interface BoxLabelTemplate {
   qrLeft: number;
   qrTop: number;
   qrSize: number;
+  /** Desain dikecilkan di tengah stiker agar tidak mepet tepi (1 = penuh). Ukuran QR tidak ikut mengecil. */
+  designScale: number;
   /** Desain diputar 90° searah jarum jam agar pas di stiker berdiri. */
   rotate: boolean;
   /** Jumlah stiker berdampingan per baris gulungan, dan celah antar kolom (mm). */
@@ -16,10 +18,23 @@ export interface BoxLabelTemplate {
 
 export const BOX_LABEL_TEMPLATES: Record<'INNER' | 'OUTER', BoxLabelTemplate> = {
   // Gulungan Inner: 1 stiker 75 x 75 mm per baris. QR + caption batch tepat di bawah QR.
-  INNER: { width: 75, height: 75, qrLeft: 6, qrTop: 58.6, qrSize: 11.8, rotate: false, columns: 1, columnGap: 0 },
+  INNER: { width: 75, height: 75, qrLeft: 6, qrTop: 58.6, qrSize: 11.8, designScale: 1, rotate: false, columns: 1, columnGap: 0 },
   // Gulungan Outer: 2 stiker berdiri 50 x 130 mm per baris, celah 5 mm. QR + caption batch tepat di bawah QR.
-  OUTER: { width: 130, height: 50, qrLeft: 66, qrTop: 37.5, qrSize: 8.6, rotate: true, columns: 2, columnGap: 5 },
+  // Skala 0.92 = nilai bawaan "Skala Outer" di Argox Auto-Print.
+  OUTER: {
+    width: 130, height: 50, qrLeft: 66, qrTop: 37.5, qrSize: 8.6, designScale: 0.92,
+    rotate: true, columns: 2, columnGap: 5,
+  },
 };
+
+/** Posisi QR (mm) setelah desain dikecilkan; rumus sama dengan ScaledQrLeft/ScaledQrTop di ArgoxPplb.cs. */
+export function qrPosition(t: BoxLabelTemplate): { left: number; top: number } {
+  const half = t.qrSize / 2;
+  return {
+    left: (t.width * (1 - t.designScale)) / 2 + (t.qrLeft + half) * t.designScale - half,
+    top: (t.height * (1 - t.designScale)) / 2 + t.qrTop * t.designScale,
+  };
+}
 
 /** Ukuran fisik satu stiker di gulungan (mm). */
 export function stickerSize(t: BoxLabelTemplate): { width: number; height: number } {

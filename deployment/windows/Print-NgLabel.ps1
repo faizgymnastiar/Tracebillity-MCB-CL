@@ -93,6 +93,7 @@ try {
     }
     $job = Invoke-RestMethod "$route/claim" -Method Post -WebSession $authSession
     $profileNs = if (([string]$job.namespace).ToUpperInvariant() -eq 'NG') { 'INT' } else { ([string]$job.namespace).ToUpperInvariant() }
+    $saved = $null
     $profilesPath = Join-Path (Join-Path $env:ProgramData 'TraceLabel') 'argox-profiles.json'
     if (Test-Path -LiteralPath $profilesPath) {
         try {
@@ -122,6 +123,11 @@ try {
                    Rotate = $true; Columns = 2; ColumnGap = 5.0; RowGap = 5.0 }
     }
     $template = $boxTemplates[[string]$job.namespace]
+    # Desain Outer dikecilkan di tengah stiker agar tidak mepet tepi; bisa diubah di Argox Auto-Print.
+    $scale = 1.0
+    if ([string]$job.namespace -eq 'OUTER') {
+        $scale = if ($saved -and $null -ne $saved.ScalePercent) { [double]$saved.ScalePercent / 100 } else { 0.92 }
+    }
     try {
         if ($template) {
             $imagePath = Join-Path $TemplateDir ("{0}-{1}.jpg" -f ([string]$job.namespace).ToLower(), ([string]$job.pole).ToLower())
@@ -143,7 +149,7 @@ try {
                 })
                 $data = [ArgoxPplb]::BuildTemplate($imagePath, $ids, $captions, $matrices.ToArray(),
                     $template.Width, $template.Height, $qrLeft, $qrTop, $template.QrSize,
-                    $template.Rotate, $template.Columns, $template.ColumnGap, $boxLeft, $rowGap)
+                    $template.Rotate, $template.Columns, $template.ColumnGap, $boxLeft, $rowGap, $scale)
                 [ArgoxPplb]::Send($PrinterName, $document.DocumentName, $data)
                 $state = 'SPOOLED'
                 return
@@ -151,7 +157,9 @@ try {
             # Jalur driver Windows: susun satu baris gulungan (300 dpi) per halaman.
             $dpmm = 300 / 25.4
             $design = [ArgoxPplb]::LoadTemplate($imagePath,
-                [int][Math]::Round($template.Width * $dpmm), [int][Math]::Round($template.Height * $dpmm))
+                [int][Math]::Round($template.Width * $dpmm), [int][Math]::Round($template.Height * $dpmm), $scale)
+            $qrLeft = [ArgoxPplb]::ScaledQrLeft($qrLeft, $template.QrSize, $template.Width, $scale)
+            $qrTop = [ArgoxPplb]::ScaledQrTop($qrTop, $template.Height, $scale)
             $stickerW = if ($template.Rotate) { $template.Height } else { $template.Width }
             $stickerH = if ($template.Rotate) { $template.Width } else { $template.Height }
             $rowMm = $boxLeft + $template.Columns * $stickerW + ($template.Columns - 1) * $template.ColumnGap

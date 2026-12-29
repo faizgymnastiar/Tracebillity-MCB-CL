@@ -67,6 +67,7 @@ function Get-DefaultProfiles {
             VerticalGapMm = 5.0
             QrOffsetXMm   = 0.0
             QrOffsetYMm   = 0.0
+            ScalePercent  = 92.0
         }
     }
 }
@@ -399,14 +400,14 @@ $numVGap.Maximum = [decimal]20
 $panelCal.Controls.Add($numVGap)
 
 $lblQrX = New-Object System.Windows.Forms.Label
-$lblQrX.Text = 'Geser QR X (mm):'
+$lblQrX.Text = 'Geser QR X:'
 $lblQrX.Location = New-Object System.Drawing.Point(14, 62)
-$lblQrX.Size = New-Object System.Drawing.Size(115, 22)
+$lblQrX.Size = New-Object System.Drawing.Size(78, 22)
 $panelCal.Controls.Add($lblQrX)
 
 $numQrX = New-Object System.Windows.Forms.NumericUpDown
-$numQrX.Location = New-Object System.Drawing.Point(132, 59)
-$numQrX.Size = New-Object System.Drawing.Size(72, 24)
+$numQrX.Location = New-Object System.Drawing.Point(94, 59)
+$numQrX.Size = New-Object System.Drawing.Size(60, 24)
 $numQrX.DecimalPlaces = 1
 $numQrX.Increment = [decimal]0.5
 $numQrX.Minimum = [decimal]-10
@@ -414,19 +415,33 @@ $numQrX.Maximum = [decimal]10
 $panelCal.Controls.Add($numQrX)
 
 $lblQrY = New-Object System.Windows.Forms.Label
-$lblQrY.Text = 'Geser QR Y (mm):'
-$lblQrY.Location = New-Object System.Drawing.Point(222, 62)
-$lblQrY.Size = New-Object System.Drawing.Size(115, 22)
+$lblQrY.Text = 'QR Y:'
+$lblQrY.Location = New-Object System.Drawing.Point(164, 62)
+$lblQrY.Size = New-Object System.Drawing.Size(42, 22)
 $panelCal.Controls.Add($lblQrY)
 
 $numQrY = New-Object System.Windows.Forms.NumericUpDown
-$numQrY.Location = New-Object System.Drawing.Point(340, 59)
-$numQrY.Size = New-Object System.Drawing.Size(72, 24)
+$numQrY.Location = New-Object System.Drawing.Point(208, 59)
+$numQrY.Size = New-Object System.Drawing.Size(60, 24)
 $numQrY.DecimalPlaces = 1
 $numQrY.Increment = [decimal]0.5
 $numQrY.Minimum = [decimal]-10
 $numQrY.Maximum = [decimal]10
 $panelCal.Controls.Add($numQrY)
+
+$lblScale = New-Object System.Windows.Forms.Label
+$lblScale.Text = 'Skala Outer (%):'
+$lblScale.Location = New-Object System.Drawing.Point(312, 62)
+$lblScale.Size = New-Object System.Drawing.Size(112, 22)
+$panelCal.Controls.Add($lblScale)
+
+$numScale = New-Object System.Windows.Forms.NumericUpDown
+$numScale.Location = New-Object System.Drawing.Point(426, 59)
+$numScale.Size = New-Object System.Drawing.Size(72, 24)
+$numScale.Minimum = [decimal]80
+$numScale.Maximum = [decimal]100
+$numScale.Value = [decimal]100
+$panelCal.Controls.Add($numScale)
 
 $btnSaveCal = New-Object System.Windows.Forms.Button
 $btnSaveCal.Text = 'Simpan Posisi Roll Ini'
@@ -501,6 +516,10 @@ function Load-CalibrationInputs {
     $numQrY.Enabled = $isBox
     $numQrX.Value = [decimal]$p.QrOffsetXMm
     $numQrY.Value = [decimal]$p.QrOffsetYMm
+    # Hanya desain Outer yang bisa dikecilkan; roll lain selalu 100%.
+    $numScale.Enabled = ($script:ActiveRoll -eq 'OUTER')
+    $scaleValue = if ($script:ActiveRoll -eq 'OUTER') { [double]$p.ScalePercent } else { 100 }
+    $numScale.Value = [decimal][Math]::Min(100, [Math]::Max(80, $scaleValue))
 }
 
 function Select-Roll {
@@ -565,6 +584,7 @@ function Print-ClaimedJob {
         OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 66.0; QrTop = 37.5; QrSize = 8.6; Rotate = $true; Columns = 2; ColumnGap = 5.0 }
     }
     $tpl = $boxTemplates[$ns]
+    $scale = if ($ns -eq 'OUTER') { [double]$profile.ScalePercent / 100 } else { 1.0 }
     $pole = ([string]$Job.pole).ToLowerInvariant()
     $imgPath = Join-Path $TemplateDir ("{0}-{1}.jpg" -f $ns.ToLowerInvariant(), $pole)
     if (!$pole -or !(Test-Path -LiteralPath $imgPath)) {
@@ -577,7 +597,7 @@ function Print-ClaimedJob {
         [double]$tpl.QrLeft + [double]$profile.QrOffsetXMm,
         [double]$tpl.QrTop + [double]$profile.QrOffsetYMm,
         [double]$tpl.QrSize, [bool]$tpl.Rotate, [int]$tpl.Columns, [double]$tpl.ColumnGap,
-        [double]$profile.LeftMarginMm, [double]$profile.VerticalGapMm, 25, $progressCb)
+        [double]$profile.LeftMarginMm, [double]$profile.VerticalGapMm, 25, $progressCb, $scale)
 }
 
 function Update-QueueTotals {
@@ -779,8 +799,9 @@ $btnSaveCal.Add_Click({
     $p.VerticalGapMm = [double]$numVGap.Value
     $p.QrOffsetXMm = [double]$numQrX.Value
     $p.QrOffsetYMm = [double]$numQrY.Value
+    if ($script:ActiveRoll -eq 'OUTER') { $p.ScalePercent = [double]$numScale.Value }
     Save-Profiles -Profiles $script:Profiles
-    Write-AgentLog "Posisi roll $($script:ActiveRoll) disimpan (MarginKiri=$($p.LeftMarginMm)mm, Gap=$($p.VerticalGapMm)mm, QrX=$($p.QrOffsetXMm)mm, QrY=$($p.QrOffsetYMm)mm)."
+    Write-AgentLog "Posisi roll $($script:ActiveRoll) disimpan (MarginKiri=$($p.LeftMarginMm)mm, Gap=$($p.VerticalGapMm)mm, QrX=$($p.QrOffsetXMm)mm, QrY=$($p.QrOffsetYMm)mm, Skala=$($numScale.Value)%)."
 })
 
 $btnTestPrint.Add_Click({
@@ -793,7 +814,7 @@ $btnTestPrint.Add_Click({
     try {
         $data = [ArgoxPplb]::BuildTestRow($script:ActiveRoll, $TemplateDir,
             [double]$numLeftM.Value, [double]$numVGap.Value,
-            [double]$numQrX.Value, [double]$numQrY.Value)
+            [double]$numQrX.Value, [double]$numQrY.Value, [double]$numScale.Value / 100)
         [ArgoxPplb]::Send($printerName, "Tes Kalibrasi $($script:ActiveRoll)", $data)
         Write-AgentLog "Tes cetak 1 baris $($script:ActiveRoll) dikirim ke $printerName."
     } catch {

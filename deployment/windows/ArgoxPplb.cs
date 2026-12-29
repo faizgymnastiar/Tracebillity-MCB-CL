@@ -122,27 +122,27 @@ public static class ArgoxPplb
 
     public static byte[] BuildTemplate(string imagePath, string[] ids, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
-        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap)
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap, double scale = 1.0)
     {
         return BuildTemplate(imagePath, ids, null, matrices, designWidth, designHeight,
             qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap,
-            0, ids != null ? ids.Length : 0);
+            0, ids != null ? ids.Length : 0, scale);
     }
 
     public static byte[] BuildTemplate(string imagePath, string[] ids, string[] captions, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
-        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap)
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap, double scale = 1.0)
     {
         return BuildTemplate(imagePath, ids, captions, matrices, designWidth, designHeight,
             qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap,
-            0, ids != null ? ids.Length : 0);
+            0, ids != null ? ids.Length : 0, scale);
     }
 
     public static void SendTemplateBatched(string printer, string docPrefix, string imagePath,
         string[] ids, string[] captions, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
         bool rotate, int columns, double columnGap, double leftMargin, double verticalGap,
-        int rowsPerChunk, Action<int, int> onProgress)
+        int rowsPerChunk, Action<int, int> onProgress, double scale = 1.0)
     {
         if (ids == null || matrices == null || ids.Length == 0 || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
@@ -153,7 +153,9 @@ public static class ArgoxPplb
         }
 
         if (rowsPerChunk < 1) rowsPerChunk = 25;
-        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));
+        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight), scale);
+        qrLeft = ScaledQrLeft(qrLeft, qrSize, designWidth, scale);
+        qrTop = ScaledQrTop(qrTop, designHeight, scale);
         int itemsPerChunk = rowsPerChunk * Math.Max(1, columns);
         int total = ids.Length;
         int chunkIndex = 0;
@@ -172,7 +174,7 @@ public static class ArgoxPplb
     private static byte[] BuildTemplate(string imagePath, string[] ids, string[] captions, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
         bool rotate, int columns, double columnGap, double leftMargin, double verticalGap,
-        int startIndex, int count)
+        int startIndex, int count, double scale)
     {
         if (ids == null || matrices == null || count <= 0 || startIndex + count > ids.Length || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
@@ -182,7 +184,9 @@ public static class ArgoxPplb
                 throw new ArgumentException("ID label box tidak valid: " + ids[i]);
         }
 
-        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));
+        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight), scale);
+        qrLeft = ScaledQrLeft(qrLeft, qrSize, designWidth, scale);
+        qrTop = ScaledQrTop(qrTop, designHeight, scale);
         return BuildTemplateFromDesign(design, captions, matrices,
             qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap, startIndex, count);
     }
@@ -264,7 +268,7 @@ public static class ArgoxPplb
     }
 
     public static byte[] BuildTestRow(string roll, string templateDir, double leftMarginMm, double verticalGapMm,
-        double qrOffsetXMm, double qrOffsetYMm)
+        double qrOffsetXMm, double qrOffsetYMm, double outerScale = 1.0)
     {
         string normalized = (roll ?? string.Empty).Trim().ToUpperInvariant();
         if (normalized == "NG") normalized = "INT";
@@ -321,7 +325,7 @@ public static class ArgoxPplb
             string[] captions = new string[] { "261224-B01 \u2022 0001", "261224-B01 \u2022 0002" };
             string[][] mats = new string[][] { sampleMatrix, sampleMatrix };
             return BuildTemplate(img, ids, captions, mats, 130.0, 50.0,
-                66.0 + qrOffsetXMm, 37.5 + qrOffsetYMm, 8.6, true, 2, 5.0, leftMarginMm, verticalGapMm);
+                66.0 + qrOffsetXMm, 37.5 + qrOffsetYMm, 8.6, true, 2, 5.0, leftMarginMm, verticalGapMm, outerScale);
         }
 
         throw new ArgumentException("Jenis roll tes tidak dikenal: " + roll);
@@ -341,12 +345,25 @@ public static class ArgoxPplb
         Write(stream, "\nP1\n");
     }
 
+    /// <summary>Posisi QR saat desain dikecilkan di tengah stiker. Ukuran QR tidak ikut mengecil agar tetap mudah di-scan.</summary>
+    public static double ScaledQrLeft(double qrLeft, double qrSize, double designWidth, double scale)
+    {
+        return designWidth * (1 - scale) / 2 + (qrLeft + qrSize / 2) * scale - qrSize / 2;
+    }
+
+    public static double ScaledQrTop(double qrTop, double designHeight, double scale)
+    {
+        return designHeight * (1 - scale) / 2 + qrTop * scale;
+    }
+
     /// <summary>
     /// Skala JPG ke ukuran stiker (titik printer) dan ubah ke hitam-putih. Tanda merah pada
     /// template (kotak posisi QR) dianggap putih agar tidak ikut tercetak.
     /// </summary>
-    public static bool[,] LoadTemplate(string imagePath, int width, int height)
+    public static bool[,] LoadTemplate(string imagePath, int width, int height, double scale = 1.0)
     {
+        if (scale < 0.8 || scale > 1.0) throw new ArgumentException("Skala desain harus 80 sampai 100 persen.");
+        int drawW = (int)Math.Round(width * scale), drawH = (int)Math.Round(height * scale);
         var dark = new bool[height, width];
         using (var source = new Bitmap(imagePath))
         using (var scaled = new Bitmap(width, height))
@@ -355,7 +372,7 @@ public static class ArgoxPplb
             {
                 g.Clear(Color.White);
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(source, 0, 0, width, height);
+                g.DrawImage(source, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
             }
             var lum = new int[height, width];
             for (int y = 0; y < height; y++)
