@@ -15,7 +15,7 @@ param(
     [ValidateRange(-10, 10)][decimal]$BoxQrOffsetXMm = 0,
     [ValidateRange(-10, 10)][decimal]$BoxQrOffsetYMm = 0,
     # Folder gambar stiker box: inner-1p.jpg, inner-3p.jpg, outer-1p.jpg, outer-3p.jpg.
-    [string]$TemplateDir = (Join-Path $PSScriptRoot 'templates'),
+    [string]$TemplateDir = '',
     # Jarak tepi kiri kertas ke stiker pertama untuk gulungan box (mm).
     [ValidateRange(0, 20)][decimal]$BoxLeftMarginMm = 0,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{32}$')][string]$JobId,
@@ -23,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$TemplateDir) { $TemplateDir = Join-Path $PSScriptRoot 'templates' }
 $isPrivateHttp = $AppUrl.Scheme -eq 'http' -and (
     $AppUrl.IsLoopback -or
     $AppUrl.Host -match '^localhost$' -or

@@ -5,10 +5,12 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$TemplateDir = (Join-Path $PSScriptRoot 'templates')
+    [string]$TemplateDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot masih kosong di nilai bawaan param saat dijalankan dengan powershell -File (5.1).
+if (!$TemplateDir) { $TemplateDir = Join-Path $PSScriptRoot 'templates' }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Printing
