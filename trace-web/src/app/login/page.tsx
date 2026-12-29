@@ -36,5 +36,5 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     confirm: 'Kata sandi baru minimal 8 karakter dan kedua isian harus sama.',
   };
   return <LoginWorkspace config={config} forceChange={forceChange}
-    rememberedEmail={jar.get('trace_login_email')?.value ?? ''} error={query.error ? errors[query.error] ?? '' : ''} />;
+    rememberedEmail={jar.get('trace_simple_login_email')?.value ?? ''} error={query.error ? errors[query.error] ?? '' : ''} />;
 }

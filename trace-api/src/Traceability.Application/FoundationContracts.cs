@@ -67,24 +67,10 @@ public sealed class CallerPrincipal
         || Has(PermissionCatalog.AdminMaster)
         || Has(PermissionCatalog.AdminAccounts);
 
-    public bool CanRecordRepair() =>
-        Has(PermissionCatalog.RepairRecord);
-
-    public bool CanRecordNg() =>
-        Has(PermissionCatalog.NgRecord);
-
-    public bool CanOperateStation(string stageCode) =>
-        Has(PermissionCatalog.StationAll) || Has(PermissionCatalog.StationPermission(stageCode));
-
-    public bool HasAnyStationPermission() =>
-        Has(PermissionCatalog.StationAll)
-        || Permissions.Any(item => PermissionCatalog.TryParseStationPermission(item, out _));
-
     public bool HasAnyFloorPermission() =>
         CanManageProduction()
-        || HasAnyStationPermission()
-        || CanRecordNg()
-        || CanRecordRepair()
+        || Has(PermissionCatalog.NgRecord)
+        || Has(PermissionCatalog.RepairRecord)
         || Has(PermissionCatalog.ScanUnit)
         || Has(PermissionCatalog.ScanInner)
         || Has(PermissionCatalog.ScanOuter);
@@ -251,7 +237,6 @@ public sealed class WorkOrderDto
     public int SeqDigits { get; set; } = 4;
     public string ProductionDate { get; set; } = string.Empty;
     public string BatchCode { get; set; } = string.Empty;
-    public string? IntBatchId { get; set; }
     public string? InnerBatchId { get; set; }
     public string? OuterBatchId { get; set; }
 }
@@ -284,7 +269,6 @@ public sealed class ProductionContextDto
     public int? ActiveWorkOrderSeqDigits { get; set; }
     public string? ActiveWorkOrderProductionDate { get; set; }
     public string? ActiveWorkOrderBatchCode { get; set; }
-    public string? ActiveWorkOrderIntBatchId { get; set; }
     public string? ActiveWorkOrderInnerBatchId { get; set; }
     public string? ActiveWorkOrderOuterBatchId { get; set; }
     public string? WorkOrderClient { get; set; }

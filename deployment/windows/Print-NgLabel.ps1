@@ -84,7 +84,10 @@ try {
     $jobInfo = Invoke-RestMethod "$base/api/v1/labels/print-jobs/$JobId" -WebSession $authSession
     $batchInfo = Invoke-RestMethod ("$base/api/v1/labels/batches/{0}?labelLimit=0" -f [uri]::EscapeDataString([string]$jobInfo.batchId)) -WebSession $authSession
     $jobKind = ([string]$batchInfo.batch.namespace).ToUpperInvariant()
-    if ($jobKind -ne $loadedRoll -and !($jobKind -eq 'INT' -and $loadedRoll -eq 'NG')) {
+    # Label NG (Web 2) dan INT (Web 1) memakai gulungan 20x10 mm yang sama.
+    if ($jobKind -eq 'NG') { $jobKind = 'INT' }
+    if ($loadedRoll -eq 'NG') { $loadedRoll = 'INT' }
+    if ($jobKind -ne $loadedRoll) {
         throw "Job $JobId adalah label $jobKind, tetapi gulungan terpasang $loadedRoll. Ganti gulungan ke $jobKind, jalankan .\Set-ArgoxRoll.ps1 -PrinterName '$PrinterName' -Roll $jobKind, lalu cetak ulang job ini. Job belum diambil, jadi aman dicetak nanti."
     }
     $job = Invoke-RestMethod "$route/claim" -Method Post -WebSession $authSession

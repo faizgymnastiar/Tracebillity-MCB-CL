@@ -218,14 +218,12 @@ export function getLabelSummary(context?: OperatorContext | null, namespace?: st
   return getJson<LabelStockSummary>('/api/v1/labels', { context, query: { namespace } });
 }
 
-/** Ringkasan karantina/repair/station/pairing untuk layar Fase 3. */
+/** Ringkasan karantina/rework/OK akhir untuk layar Fase 3. */
 export function getNgSummary(
   context?: OperatorContext | null,
-  stationCode?: string,
 ): Promise<NgWorkspaceSummary> {
   return getJson<NgWorkspaceSummary>('/api/v1/ng/summary', {
     context,
-    query: stationCode ? { stationCode } : undefined,
   });
 }
 

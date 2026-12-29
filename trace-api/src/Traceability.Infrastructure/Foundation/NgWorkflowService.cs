@@ -14,7 +14,6 @@ namespace Traceability.Infrastructure.Foundation;
 /// </summary>
 public sealed class NgWorkflowService : INgWorkflowService
 {
-    private const string OperationStationOk = "STATION_OK";
     private const string OperationNgFirst = "NG_FIRST";
     private const string OperationNgRepeat = "NG_REPEAT";
     private const string OperationRework = "REWORK";
@@ -45,47 +44,20 @@ public sealed class NgWorkflowService : INgWorkflowService
     // Ringkasan layar
     // -----------------------------------------------------------------------
 
-    public NgWorkspaceSummaryDto GetSummary(CallerPrincipal caller, string? stationCode = null)
+    public NgWorkspaceSummaryDto GetSummary(CallerPrincipal caller)
     {
-        if (!caller.HasAnyStationPermission()
-            && !caller.CanRecordNg()
-            && !caller.CanRecordRepair()
-            && !caller.Has(PermissionCatalog.ScanUnit)
-            && !caller.Has(PermissionCatalog.HistoryRead))
-        {
-            throw FoundationErrors.Forbidden(PermissionCatalog.ScanUnit);
-        }
+        caller.Require(PermissionCatalog.NgRecord, PermissionCatalog.RepairRecord, PermissionCatalog.ScanUnit,
+            PermissionCatalog.HistoryRead);
 
         Wib.TryWibDayRangeUtc(Wib.IsoDate(), out var dayStart, out var dayEnd);
-        var fromUtc = dayStart.ToString("O", CultureInfo.InvariantCulture);
-        var toUtc = dayEnd.ToString("O", CultureInfo.InvariantCulture);
-        var normalizedStation = string.IsNullOrWhiteSpace(stationCode) ? null : stationCode.Trim().ToUpperInvariant();
-        var counts = _store.Counts(fromUtc, toUtc, normalizedStation, caller.Production?.SkuCode);
+        var counts = _store.Counts(dayStart.ToString("O", CultureInfo.InvariantCulture),
+            dayEnd.ToString("O", CultureInfo.InvariantCulture));
         var hints = _store.GetSequentialHints(caller.Production?.ActiveWorkOrderId);
-
-        var orderedStages = ActiveStages(caller.Production?.FamilyCode);
-        var isFirstStage = normalizedStation is not null
-            && orderedStages.Count > 0
-            && string.Equals(orderedStages[0].Code, normalizedStation, StringComparison.OrdinalIgnoreCase);
-
-        var stationWaiting = normalizedStation is null
-            ? new List<NgUnitDto>()
-            : _store.StationWaitingUnits(normalizedStation, caller.Production?.SkuCode, isFirstStage, 50)
-                .Select(ToUnitDto)
-                .ToList();
-        var recentStationScans = normalizedStation is null
-            ? new List<RecentStationScanDto>()
-            : _store.RecentStationActivity(normalizedStation, fromUtc, toUtc, 25);
 
         return new NgWorkspaceSummaryDto
         {
             Counts = new NgWorkspaceCountsDto
             {
-                InProgress = counts.InProgress,
-                ReadyPairing = counts.ReadyPairing,
-                StationWaiting = counts.StationWaiting,
-                StationOkToday = counts.StationOkToday,
-                StationNgToday = counts.StationNgToday,
                 Quarantine = counts.Quarantine,
                 Retest = counts.Retest,
                 QcHold = counts.QcHold,
@@ -95,31 +67,14 @@ public sealed class NgWorkflowService : INgWorkflowService
             },
             MaxAttempts = MaxAttempts,
             Permissions = caller.Permissions.ToList(),
-            ReadyPairing = _store.UnitsByStatus(UnitStatus.ReadyPairing, 50).Select(ToUnitDto).ToList(),
-            StationWaiting = stationWaiting,
-            RecentStationScans = recentStationScans,
             Quarantine = _store.UnitsByStatus(UnitStatus.Quarantine, 50).Select(ToUnitDto).ToList(),
             Retest = _store.UnitsByStatus(UnitStatus.Retest, 50).Select(ToUnitDto).ToList(),
             QcHold = _store.UnitsByStatus(UnitStatus.QcHold, 50).Select(ToUnitDto).ToList(),
-            NextAvailableInternalLabel = hints.NextNgLabel,
             NextAvailableNgLabel = hints.NextNgLabel,
             NextExpectedOkSerial = hints.NextOkSerial,
             ActiveWoOkCount = hints.WoOkCount,
             ActiveWoTargetQty = hints.WoTargetQty,
         };
-    }
-
-    private List<StageRecord> ActiveStages(string? familyCode)
-    {
-        var family = string.IsNullOrWhiteSpace(familyCode)
-            ? _catalog.Families(true).FirstOrDefault()
-            : _catalog.Families(true)
-                .FirstOrDefault(item => string.Equals(item.Code, familyCode, StringComparison.OrdinalIgnoreCase));
-        if (family is null) return new List<StageRecord>();
-        return _catalog.Stages(family.Id, false)
-            .OrderBy(stage => stage.Seq)
-            .ThenBy(stage => stage.Code, StringComparer.Ordinal)
-            .ToList();
     }
 
     /// <summary>Pos QC keluarga SKU pelaku; defect difilter per pos saat diseleksi.</summary>
@@ -155,128 +110,12 @@ public sealed class NgWorkflowService : INgWorkflowService
     }
 
     // -----------------------------------------------------------------------
-    // Scan OK per Station
-    // -----------------------------------------------------------------------
-
-    public RecordStationOkResultDto RecordStationOk(CallerPrincipal caller, RecordStationOkInput input)
-    {
-        var context = RequireContext(caller);
-        var key = NormalizeKey(input.IdempotencyKey);
-        var note = (input.Note ?? string.Empty).Trim();
-        if (note.Length > 300) throw FoundationErrors.BadRequest("NOTE_LENGTH", "Catatan maksimal 300 karakter.");
-
-        var labelId = NormalizeLabel(input.Label);
-        var stationCode = (input.StationCode ?? string.Empty).Trim().ToUpperInvariant();
-        if (stationCode.Length == 0)
-        {
-            throw FoundationErrors.BadRequest("STATION_REQUIRED", "Pilih station inspeksi.");
-        }
-
-        if (!caller.CanOperateStation(stationCode))
-        {
-            throw FoundationErrors.Forbidden(PermissionCatalog.StationPermission(stationCode));
-        }
-
-        var stages = ActiveStages(context.FamilyCode);
-        var index = stages.FindIndex(s => string.Equals(s.Code, stationCode, StringComparison.OrdinalIgnoreCase));
-        if (index < 0)
-        {
-            throw FoundationErrors.BadRequest("STATION_UNKNOWN",
-                $"Station {stationCode} tidak aktif pada keluarga produk {context.FamilyCode}.");
-        }
-
-        var stage = stages[index];
-        var isFirstStage = index == 0;
-        var nextStage = index + 1 < stages.Count ? stages[index + 1] : null;
-        var hash = Hash(OperationStationOk, labelId, stage.Code, context.SkuCode, note);
-
-        var replay = TryReplay(key, hash, OperationStationOk);
-        if (replay is not null)
-        {
-            var replayedUnit = _store.FindUnit(replay.UnitId)
-                ?? throw FoundationErrors.NotFound("Unit hasil sebelumnya tidak ditemukan.");
-            var replayedScan = _store.FindStationScan(replay.RecordId)
-                ?? throw FoundationErrors.NotFound("Catatan scan station sebelumnya tidak ditemukan.");
-            return new RecordStationOkResultDto
-            {
-                Unit = ToUnitDto(replayedUnit),
-                StationScan = ToStationScanDto(replayedScan),
-                LabelPayload = replayedUnit.LabelPayload ?? labelId,
-                NextStageCode = nextStage?.Code,
-                NextStageName = nextStage?.Name,
-                ReadyForPairing = string.Equals(replayedUnit.Status, UnitStatus.ReadyPairing, StringComparison.Ordinal),
-                Reused = true,
-                Message = $"Permintaan ini sudah tercatat sebelumnya pada station {stage.Code}.",
-            };
-        }
-
-        var label = FindLabel(labelId);
-        if (string.Equals(label.Status, LabelStatus.Void, StringComparison.Ordinal))
-        {
-            throw FoundationErrors.Conflict("LABEL_VOID", $"ID Internal {label.Id} sudah dibatalkan.");
-        }
-
-        var command = new NgWriteCommand
-        {
-            Operation = OperationStationOk,
-            Key = key,
-            Hash = hash,
-            NowUtc = DateTimeOffset.UtcNow.ToString("O"),
-            ActorAccountId = caller.AccountId,
-            ActorName = caller.FullName,
-            ShiftCode = context.ShiftCode,
-            LineCode = context.LineCode,
-            SessionId = context.ProductionSessionId,
-            SkuCode = context.SkuCode,
-            FamilyCode = context.FamilyCode,
-            MaxAttempts = MaxAttempts,
-            Note = note,
-            LabelId = labelId,
-            LabelPayload = label.Payload,
-            StageId = stage.Id,
-            StageCode = stage.Code,
-            StageName = stage.Name,
-            StageSeq = stage.Seq,
-            FirstStageLabel = $"{stages[0].Code} ({stages[0].Name})",
-            WorkOrderId = context.ActiveWorkOrderId,
-            WorkOrderNumber = context.ActiveWorkOrderNumber,
-            WorkOrderClient = context.WorkOrderClient,
-        };
-
-        var outcome = _store.RecordStationOk(command, isFirstStage, nextStage?.Code);
-        var savedUnit = _store.FindUnit(outcome.UnitId)
-            ?? throw FoundationErrors.NotFound("Unit hasil pencatatan tidak ditemukan.");
-        var savedScan = _store.FindStationScan(outcome.RecordId)
-            ?? throw FoundationErrors.NotFound("Catatan scan station tidak ditemukan.");
-
-        var ready = nextStage is null;
-        var msg = ready
-            ? $"Unit {savedUnit.LabelPayload ?? label.Payload} lulus {stage.Code} ({stage.Name}). Siap Final Station Inspection."
-            : $"Unit {savedUnit.LabelPayload ?? label.Payload} OK di {stage.Code} ({stage.Name}). Lanjut ke {nextStage!.Code} ({nextStage.Name}).";
-
-        return new RecordStationOkResultDto
-        {
-            Unit = ToUnitDto(savedUnit),
-            StationScan = ToStationScanDto(savedScan),
-            LabelPayload = savedUnit.LabelPayload ?? label.Payload,
-            NextStageCode = nextStage?.Code,
-            NextStageName = nextStage?.Name,
-            ReadyForPairing = ready,
-            Reused = outcome.Reused,
-            Message = msg,
-        };
-    }
-
-    // -----------------------------------------------------------------------
-    // Pos Scan NG (Terpisah dari Station OK)
+    // NG pertama / NG ulang
     // -----------------------------------------------------------------------
 
     public RecordNgResultDto RecordNg(CallerPrincipal caller, RecordNgInput input)
     {
-        if (!caller.CanRecordNg())
-        {
-            throw FoundationErrors.Forbidden(PermissionCatalog.NgRecord);
-        }
+        caller.Require(PermissionCatalog.NgRecord);
         var context = RequireContext(caller);
 
         var key = NormalizeKey(input.IdempotencyKey);
@@ -285,13 +124,6 @@ public sealed class NgWorkflowService : INgWorkflowService
 
         var labelId = NormalizeLabel(input.Label);
         var station = ResolveStation(context, input.StationCode, input.DefectId, out var defect);
-
-        var stages = ActiveStages(context.FamilyCode);
-        var index = stages.FindIndex(s => string.Equals(s.Code, station.Code, StringComparison.OrdinalIgnoreCase));
-        var isFirstStage = index == 0;
-        var firstLabel = stages.Count > 0 ? $"{stages[0].Code} ({stages[0].Name})" : station.Code;
-        var orderedStageCodes = stages.Select(s => s.Code).ToList();
-
         var hash = Hash("NG", labelId, station.Code, defect.Id, note);
 
         // Retry permintaan yang sudah berhasil selalu mengembalikan hasil lama — dicek
@@ -302,11 +134,11 @@ public sealed class NgWorkflowService : INgWorkflowService
         var label = FindLabel(labelId);
         if (string.Equals(label.Status, LabelStatus.Void, StringComparison.Ordinal))
         {
-            throw FoundationErrors.Conflict("LABEL_VOID", $"ID Internal {label.Id} sudah dibatalkan.");
+            throw FoundationErrors.Conflict("LABEL_VOID", $"Label {label.Id} sudah dibatalkan.");
         }
 
-        var existingUnit = _store.FindUnitByLabel(labelId);
-        var operation = existingUnit is null ? OperationNgFirst : OperationNgRepeat;
+        var isRepeat = string.Equals(label.Status, LabelStatus.Bound, StringComparison.Ordinal);
+        var operation = isRepeat ? OperationNgRepeat : OperationNgFirst;
 
         var command = new NgWriteCommand
         {
@@ -324,12 +156,9 @@ public sealed class NgWorkflowService : INgWorkflowService
             MaxAttempts = MaxAttempts,
             Note = note,
             LabelId = labelId,
-            LabelPayload = label.Payload,
             StageId = station.Id,
             StageCode = station.Code,
             StageName = station.Name,
-            StageSeq = station.Seq,
-            FirstStageLabel = firstLabel,
             DefectId = defect.Id,
             DefectGroup = defect.GroupCode,
             DefectName = defect.Name,
@@ -338,7 +167,7 @@ public sealed class NgWorkflowService : INgWorkflowService
             WorkOrderClient = context.WorkOrderClient,
         };
 
-        var outcome = _store.RecordStationNg(command, isFirstStage, orderedStageCodes);
+        var outcome = isRepeat ? _store.RecordRepeatNg(command) : _store.RecordFirstNg(command);
         return BuildNgResult(outcome, labelId);
     }
 
@@ -353,11 +182,13 @@ public sealed class NgWorkflowService : INgWorkflowService
         var message = unit.Status switch
         {
             UnitStatus.QcHold =>
-                $"Kejadian NG ke-{ngEvent.Seq} di {ngEvent.StageCode} tercatat. Percobaan repair habis ({MaxAttempts}); unit masuk Tahan QC.",
+                $"Kejadian NG ke-{ngEvent.Seq} tercatat. Percobaan habis ({MaxAttempts}); unit masuk Tahan QC " +
+                "dan menunggu disposisi QC — jangan dilepas ke packing.",
             _ when ngEvent.Seq == 1 =>
-                $"Unit {unit.LabelPayload ?? labelId} dicatat NG di {ngEvent.StageCode} dan dikirim ke Repair.",
+                $"Unit dikarantina dengan label {unit.LabelPayload ?? labelId}. " +
+                "Tempelkan stiker NG sebelum unit meninggalkan line.",
             _ =>
-                $"Kejadian NG ke-{ngEvent.Seq} di {ngEvent.StageCode} tercatat. Sisa percobaan repair {unitDto.AttemptsRemaining} dari {MaxAttempts}.",
+                $"Kejadian NG ke-{ngEvent.Seq} tercatat. Sisa percobaan {unitDto.AttemptsRemaining} dari {MaxAttempts}.",
         };
 
         return new RecordNgResultDto
@@ -387,15 +218,12 @@ public sealed class NgWorkflowService : INgWorkflowService
     }
 
     // -----------------------------------------------------------------------
-    // Repair selesai
+    // Rework selesai
     // -----------------------------------------------------------------------
 
     public RecordReworkResultDto RecordRework(CallerPrincipal caller, RecordReworkInput input)
     {
-        if (!caller.CanRecordRepair())
-        {
-            throw FoundationErrors.Forbidden(PermissionCatalog.RepairRecord);
-        }
+        caller.Require(PermissionCatalog.RepairRecord);
         var context = RequireContext(caller);
 
         var key = NormalizeKey(input.IdempotencyKey);
@@ -476,19 +304,18 @@ public sealed class NgWorkflowService : INgWorkflowService
         var savedEvent = _store.FindReworkEvent(outcome.RecordId)
             ?? throw FoundationErrors.NotFound("Catatan rework hasil pencatatan tidak ditemukan.");
 
-        var returnStage = saved.NextStageCode ?? saved.StageCode;
         return new RecordReworkResultDto
         {
             Unit = ToUnitDto(saved),
             ReworkEvent = ToReworkDto(savedEvent),
             Reused = outcome.Reused,
-            Message = $"Repair selesai dicatat (percobaan {savedEvent.AttemptNo} dari {MaxAttempts}). " +
-                      $"Unit dikembalikan ke station {returnStage} untuk uji ulang di WO yang sama.",
+            Message = $"Perbaikan selesai dicatat (percobaan {savedEvent.AttemptNo} dari {MaxAttempts}). " +
+                      "Unit kembali ke Uji ulang; lakukan pengujian lalu scan OK.",
         };
     }
 
     // -----------------------------------------------------------------------
-    // Pairing akhir: ID Internal + Serial Number PLN
+    // Scan OK akhir
     // -----------------------------------------------------------------------
 
     public OkScanResultDto RecordOk(CallerPrincipal caller, OkScanInput input)
@@ -496,6 +323,13 @@ public sealed class NgWorkflowService : INgWorkflowService
         caller.Require(PermissionCatalog.ScanUnit);
         var context = RequireContext(caller);
 
+        var mode = (input.Mode ?? string.Empty).Trim().ToUpperInvariant();
+        if (mode is not ("SERIAL" or "REWORK" or "SERIAL_ONLY" or "REWORK_PAIR"))
+        {
+            throw FoundationErrors.BadRequest("SCAN_MODE", $"Mode scan OK \"{input.Mode}\" tidak dikenal.");
+        }
+
+        var isRework = mode is "REWORK" or "REWORK_PAIR";
         var key = NormalizeKey(input.IdempotencyKey);
         var serial = NormalizeSerial(input.Serial);
         var note = (input.Note ?? string.Empty).Trim();
@@ -503,20 +337,30 @@ public sealed class NgWorkflowService : INgWorkflowService
 
         ValidateSerial(serial);
 
-        var labelId = NormalizeLabel(input.Label);
-        if (string.Equals(serial, labelId, StringComparison.OrdinalIgnoreCase))
+        var rawLabel = (input.Label ?? string.Empty).Trim();
+        string labelId = string.Empty;
+        if (isRework)
+        {
+            labelId = NormalizeLabel(rawLabel);
+            if (string.Equals(serial, labelId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw FoundationErrors.BadRequest("PAIR_CONFLICT",
+                    "Pasangan tidak valid: label dan serial merujuk ke isi yang sama.");
+            }
+        }
+        else if (rawLabel.Length > 0)
         {
             throw FoundationErrors.BadRequest("PAIR_CONFLICT",
-                "Pasangan tidak valid: ID Internal dan Serial Number PLN tidak boleh sama.");
+                "Mode serial tidak menerima label; pindai serial pada kolom serial saja.");
         }
 
         if (string.IsNullOrWhiteSpace(context.ActiveWorkOrderNumber))
         {
             throw FoundationErrors.Conflict("NO_ACTIVE_WO",
-                "Pilih WO aktif pada sesi produksi sebelum melakukan Final Station Inspection.");
+                "Pilih WO aktif pada sesi produksi sebelum mencatat OK akhir.");
         }
 
-        var operation = OperationOkRework;
+        var operation = isRework ? OperationOkRework : OperationOkSerial;
         var hash = Hash(operation, serial, labelId, context.ActiveWorkOrderNumber, note);
 
         var replay = TryReplay(key, hash, operation);
@@ -525,15 +369,40 @@ public sealed class NgWorkflowService : INgWorkflowService
             var unit = _store.FindUnit(replay.UnitId)
                 ?? throw FoundationErrors.NotFound("Unit hasil sebelumnya tidak ditemukan.");
             var okScan = _store.FindOkScan(unit.Id)
-                ?? throw FoundationErrors.NotFound("Hasil pairing sebelumnya tidak ditemukan.");
+                ?? throw FoundationErrors.NotFound("Hasil OK sebelumnya tidak ditemukan.");
             return new OkScanResultDto
             {
                 Unit = ToUnitDto(unit),
                 OkScan = ToOkDto(okScan),
                 Reused = true,
-                RemoveLabel = false,
+                RemoveLabel = isRework,
                 Message = $"Permintaan ini sudah tercatat sebelumnya; serial {okScan.Serial} tidak ditambahkan ulang.",
             };
+        }
+
+        if (isRework)
+        {
+            var unit = _store.FindUnitByLabel(labelId)
+                ?? throw FoundationErrors.Conflict("LABEL_UNBOUND",
+                    $"Label {labelId} tidak terikat ke unit NG mana pun; gunakan mode serial.");
+            if (string.Equals(unit.Status, UnitStatus.OkFinal, StringComparison.Ordinal))
+            {
+                throw FoundationErrors.Conflict("UNIT_FINISHED",
+                    "Unit ini sudah lulus OK akhir; tidak dapat dipindai ulang.");
+            }
+
+            if (string.Equals(unit.Status, UnitStatus.QcHold, StringComparison.Ordinal))
+            {
+                throw FoundationErrors.Conflict("QC_HOLD",
+                    "Unit ini dalam Tahan QC; OK akhir menunggu disposisi QC.");
+            }
+
+            if (!string.Equals(unit.Status, UnitStatus.Retest, StringComparison.Ordinal))
+            {
+                throw FoundationErrors.Conflict("OK_NOT_READY",
+                    "Unit masih menunggu rework selesai; OK akhir belum dapat dicatat.");
+            }
+
         }
 
         var command = new NgWriteCommand
@@ -559,7 +428,7 @@ public sealed class NgWorkflowService : INgWorkflowService
             WorkOrderClient = context.WorkOrderClient,
         };
 
-        var outcome = _store.RecordOkPairing(command);
+        var outcome = isRework ? _store.RecordOkRework(command) : _store.RecordOkSerial(command);
         var savedUnit = _store.FindUnit(outcome.UnitId)
             ?? throw FoundationErrors.NotFound("Unit hasil pencatatan tidak ditemukan.");
         var savedOk = _store.FindOkScan(outcome.UnitId)
@@ -571,8 +440,11 @@ public sealed class NgWorkflowService : INgWorkflowService
             Unit = ToUnitDto(savedUnit),
             OkScan = ToOkDto(savedOk),
             Reused = outcome.Reused,
-            RemoveLabel = false,
-            Message = $"Pairing berhasil: {savedUnit.LabelPayload ?? labelId} ↔ {savedOk.Serial} pada WO {wo}.",
+            RemoveLabel = isRework,
+            Message = isRework
+                ? $"Unit {savedUnit.LabelPayload ?? labelId} lulus OK akhir sebagai serial {savedOk.Serial} " +
+                  $"pada WO {wo}. Lepas stiker sementara sekarang."
+                : $"Serial {savedOk.Serial} tercatat OK akhir pada WO {wo}.",
         };
     }
 
@@ -609,7 +481,6 @@ public sealed class NgWorkflowService : INgWorkflowService
         return new NgUnitDetailDto
         {
             Unit = ToUnitDto(unit),
-            StationScans = _store.StationScans(unit.Id).Select(ToStationScanDto).ToList(),
             NgEvents = _store.NgEvents(unit.Id).Select(ToNgEventDto).ToList(),
             ReworkEvents = _store.ReworkEvents(unit.Id).Select(ToReworkDto).ToList(),
             OkScan = _store.FindOkScan(unit.Id) is { } okScan ? ToOkDto(okScan) : null,
@@ -638,18 +509,25 @@ public sealed class NgWorkflowService : INgWorkflowService
         return key;
     }
 
-    /// <summary>Label internal: terima payload QR ("INT:000123") maupun ID kanonis ("INT-000123").</summary>
+    /// <summary>Label internal: terima payload QR ("NG:000123") maupun ID kanonis ("NG-000123").</summary>
     private static string NormalizeLabel(string? raw)
     {
         var text = (raw ?? string.Empty).Trim();
         if (text.Length == 0)
         {
-            throw FoundationErrors.BadRequest("LABEL_REQUIRED", "Pindai QR ID Internal (INT:000001) lebih dulu.");
+            throw FoundationErrors.BadRequest("LABEL_REQUIRED", "Pindai QR label internal NG lebih dulu.");
+        }
+
+        if (text.StartsWith("INT:", StringComparison.OrdinalIgnoreCase) ||
+            text.StartsWith("INT-", StringComparison.OrdinalIgnoreCase))
+        {
+            throw FoundationErrors.BadRequest("QR_OTHER_SITE",
+                "Stiker INT: milik Web 1 (scan per pos). Web 2 hanya menerima stiker NG:.");
         }
 
         return NgLabelRules.NormalizeLabelId(text)
                ?? throw FoundationErrors.BadRequest("QR_NOT_INTERNAL",
-                   "Kolom ID Internal hanya menerima QR ID Internal (INT:000001); QR lain ditolak.");
+                   "Kolom label hanya menerima QR label internal (NG:000123); QR lain ditolak.");
     }
 
     private static string NormalizeSerial(string? raw) => (raw ?? string.Empty).Trim().ToUpperInvariant();
@@ -781,31 +659,12 @@ public sealed class NgWorkflowService : INgWorkflowService
         FamilyCode = unit.FamilyCode,
         SkuCode = unit.SkuCode,
         StageCode = unit.StageCode,
-        NextStageCode = unit.NextStageCode,
         OriginWorkOrderNumber = unit.OriginWorkOrderNumber,
         TargetWorkOrderNumber = unit.TargetWorkOrderNumber,
         FirstNgAtUtc = unit.FirstNgAtUtc,
         LastEventAtUtc = unit.LastEventAtUtc,
         OkAtUtc = unit.OkAtUtc,
         OkActorName = unit.OkActorName,
-    };
-
-    private static StationScanDto ToStationScanDto(StationScanRecord record) => new()
-    {
-        Id = record.Id,
-        Seq = record.Seq,
-        LabelId = record.LabelId,
-        StageId = record.StageId,
-        StageCode = record.StageCode,
-        StageName = record.StageName,
-        StageSeq = record.StageSeq,
-        AttemptNo = record.AttemptNo,
-        WorkOrderNumber = record.WorkOrderNumber,
-        ActorName = record.ActorName,
-        ShiftCode = record.ShiftCode,
-        LineCode = record.LineCode,
-        Note = record.Note,
-        OccurredAtUtc = record.OccurredAtUtc,
     };
 
     private static NgEventDto ToNgEventDto(NgEventRecord record) => new()

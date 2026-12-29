@@ -6,12 +6,15 @@ namespace Traceability.Infrastructure.Foundation;
 
 public sealed class UsbPrintService(TraceDb db, LabelStore labels)
 {
+    /// <summary>Gulungan 20x10 mm. Nama "INT" sama dengan Web 1 agar satu aplikasi cetak melayani kedua web.</summary>
+    private const string SmallRoll = "INT";
+
     public static string NormalizeRoll(string? raw)
     {
         var value = (raw ?? string.Empty).Trim().ToUpperInvariant();
         return value switch
         {
-            "INT" or "NG" or "INTERNAL" => StockLabelRules.Internal,
+            "INT" or "NG" or "INTERNAL" => SmallRoll,
             "INNER" => StockLabelRules.Inner,
             "OUTER" => StockLabelRules.Outer,
             _ => throw FoundationErrors.BadRequest("USB_ROLL",
@@ -60,7 +63,7 @@ public sealed class UsbPrintService(TraceDb db, LabelStore labels)
 
         var pendingCounts = new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            [StockLabelRules.Internal] = rows.Count(x => x.Roll == StockLabelRules.Internal),
+            [SmallRoll] = rows.Count(x => x.Roll == SmallRoll),
             [StockLabelRules.Inner] = rows.Count(x => x.Roll == StockLabelRules.Inner),
             [StockLabelRules.Outer] = rows.Count(x => x.Roll == StockLabelRules.Outer),
         };
@@ -82,7 +85,7 @@ public sealed class UsbPrintService(TraceDb db, LabelStore labels)
         List<string> candidates;
         using (var connection = db.OpenConnection())
         {
-            var nsCondition = canonicalRoll == StockLabelRules.Internal
+            var nsCondition = canonicalRoll == SmallRoll
                 ? "lb.namespace IN ('INT','NG')"
                 : "lb.namespace = @ns";
             candidates = Sql.ReadList(connection, $"""

@@ -1,15 +1,4 @@
-import type { NavGroupConfig, NavItemConfig, NgStation } from '@/types';
-import { DEFAULT_CONFIG } from '@/lib/config';
-
-export const FINAL_INSPECTION_ITEM: NavItemConfig = {
-  slug: 'final-inspection',
-  label: 'Final Station Inspection',
-  href: '/modules/traceability/final-inspection',
-  icon: 'check',
-  requiredPermission: 'scan.unit',
-  apiEndpoint: '/api/v1/ng/summary',
-  description: 'Inspeksi akhir pasca ST-08 Laser QR: validasi OK & pairing ID Internal dengan SN PLN',
-};
+import type { NavGroupConfig, NavItemConfig } from '@/types';
 
 export const NAVIGATION_GROUPS: NavGroupConfig[] = [
   {
@@ -29,42 +18,37 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
     ],
   },
   {
-    id: 'pos-ng',
-    label: 'POS NG',
+    id: 'traceability',
+    label: 'TRACEABILITY',
     defaultOpen: true,
     items: [
       {
+        slug: 'ok-akhir',
+        label: 'OK Akhir',
+        href: '/modules/traceability/ok-akhir',
+        icon: 'check',
+        requiredPermission: 'scan.unit',
+        apiEndpoint: '/api/v1/ng/summary',
+        description: 'Kunci hasil scan OK akhir dengan serial atau pasangan label',
+      },
+      {
         slug: 'scan-ng',
-        label: 'Pos Scan NG',
+        label: 'Scan NG',
         href: '/modules/traceability/scan-ng',
         icon: 'warning',
         requiredPermission: 'ng.record',
         apiEndpoint: '/api/v1/ng/summary',
-        description: 'Pos terpisah untuk mencatat unit NG yang disisihkan dari line',
+        description: 'Catat unit NG ke karantina dengan label QR internal',
       },
-    ],
-  },
-  {
-    id: 'pos-repair',
-    label: 'POS REPAIR',
-    defaultOpen: true,
-    items: [
       {
-        slug: 'repair',
-        label: 'Pos Repair',
-        href: '/modules/traceability/repair',
+        slug: 'rework',
+        label: 'Rework Selesai',
+        href: '/modules/traceability/rework',
         icon: 'refresh',
         requiredPermission: 'repair.record',
         apiEndpoint: '/api/v1/ng/summary',
-        description: 'Catat perbaikan unit NG sebelum uji ulang di station gagal',
+        description: 'Catat penyelesaian perbaikan unit sebelum uji ulang',
       },
-    ],
-  },
-  {
-    id: 'traceability',
-    label: 'PACKING & TRACEABILITY',
-    defaultOpen: true,
-    items: [
       {
         slug: 'labels',
         label: 'Generate ID',
@@ -72,7 +56,7 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
         icon: 'print',
         requiredPermission: 'traceability.label',
         apiEndpoint: '/api/v1/labels/batches',
-        description: 'Batch & cetak QR ID Internal, Inner Box, dan Outer Box',
+        description: 'Batch & cetak QR Label NG, Inner Box, dan Outer Box',
       },
       {
         slug: 'packing-inner',
@@ -99,7 +83,7 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
         icon: 'database',
         requiredPermission: 'traceability.history',
         apiEndpoint: '/api/v1/packing/history',
-        description: 'Penelusuran ID Internal, serial number, inner box, dan outer box',
+        description: 'Penelusuran serial number, inner box, dan outer box',
       },
       {
         slug: 'reports',
@@ -123,68 +107,13 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
         icon: 'admin',
         requiredPermission: 'gov.admin',
         apiEndpoint: '/api/v1/config',
-        description: 'Kontrol brand, format kode, printer, akun, dan master data',
+        description: 'Kontrol brand, format kode, printer, dan master data',
       },
     ],
   },
 ];
 
-function hasPermission(permissions: string[], required: string): boolean {
-  return permissions.includes(required);
-}
-
-export function buildNavigationGroups(
-  permissions: string[],
-  stations: NgStation[] = DEFAULT_CONFIG.ngStations,
-): NavGroupConfig[] {
-  const activeStations = (stations.length > 0 ? stations : DEFAULT_CONFIG.ngStations)
-    .filter((station) => station.id.toUpperCase() !== 'ST-09');
-
-  const hasAllStations = permissions.includes('station.all');
-  const stationItems: NavItemConfig[] = activeStations
-    .filter((station) => hasAllStations || permissions.includes(`station:${station.id.toUpperCase()}`))
-    .map((station) => ({
-      slug: `station-${station.id}`,
-      label: station.label.replace(':', ' —'),
-      href: `/modules/traceability/station/${encodeURIComponent(station.id.toUpperCase())}`,
-      icon: 'scan',
-      requiredPermission: `station:${station.id.toUpperCase()}`,
-      apiEndpoint: `/api/v1/ng/summary?stationCode=${encodeURIComponent(station.id.toUpperCase())}`,
-      description: `Scan OK menggunakan ID Internal pada ${station.label}`,
-    }));
-
-  if (hasPermission(permissions, FINAL_INSPECTION_ITEM.requiredPermission)) {
-    stationItems.push(FINAL_INSPECTION_ITEM);
-  }
-
-  const groups: NavGroupConfig[] = [
-    {
-      ...NAVIGATION_GROUPS[0],
-      items: NAVIGATION_GROUPS[0].items.filter((item) => hasPermission(permissions, item.requiredPermission)),
-    },
-  ];
-
-  if (stationItems.length > 0) {
-    groups.push({
-      id: 'stations',
-      label: 'STATION INSPEKSI',
-      defaultOpen: true,
-      items: stationItems,
-    });
-  }
-
-  for (const group of NAVIGATION_GROUPS.slice(1)) {
-    const items = group.items.filter((item) => hasPermission(permissions, item.requiredPermission));
-    if (items.length > 0) {
-      groups.push({ ...group, items });
-    }
-  }
-
-  return groups.filter((group) => group.items.length > 0);
-}
-
 export function findNavItemBySlug(slug: string): NavItemConfig | undefined {
-  if (slug === 'final-inspection' || slug === 'pairing-sn') return FINAL_INSPECTION_ITEM;
   for (const group of NAVIGATION_GROUPS) {
     const found = group.items.find((item) => item.slug === slug);
     if (found) return found;

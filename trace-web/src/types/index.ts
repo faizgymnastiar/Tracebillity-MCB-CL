@@ -27,7 +27,6 @@ export interface WorkOrderInfo {
   seqDigits?: number;
   productionDate?: string;
   batchCode?: string;
-  intBatchId?: string | null;
   innerBatchId?: string | null;
   outerBatchId?: string | null;
 }
@@ -55,7 +54,6 @@ export interface ProductionContext {
   activeWorkOrderSeqDigits?: number | null;
   activeWorkOrderProductionDate?: string | null;
   activeWorkOrderBatchCode?: string | null;
-  activeWorkOrderIntBatchId?: string | null;
   activeWorkOrderInnerBatchId?: string | null;
   activeWorkOrderOuterBatchId?: string | null;
   workOrderClient: string | null;
@@ -588,7 +586,7 @@ export interface ColumnCatalogItem {
 // Fase 2 — stok label QR internal NG, job cetak, dan sequence penerbitan.
 // ---------------------------------------------------------------------------
 
-export type LabelNamespace = 'INT' | 'INNER' | 'OUTER';
+export type LabelNamespace = 'NG' | 'INNER' | 'OUTER';
 export type LabelStatus = 'AVAILABLE' | 'BOUND' | 'VOID';
 export type PrintJobKind = 'FIRST' | 'REPRINT';
 export type PrintChannel = 'NICELABEL_CSV' | 'DIRECT_PRINTER';
@@ -712,8 +710,6 @@ export interface PrintJobResult {
 // ---------------------------------------------------------------------------
 
 export type NgUnitStatus =
-  | 'IN_PROGRESS'
-  | 'READY_PAIRING'
   | 'NG_QUARANTINE'
   | 'REWORK_RETEST'
   | 'OK_FINAL'
@@ -748,7 +744,6 @@ export interface NgUnitInfo {
   familyCode: string;
   skuCode: string;
   stageCode: string;
-  nextStageCode?: string | null;
   originWorkOrderNumber: string | null;
   targetWorkOrderNumber: string | null;
   firstNgAtUtc: string;
@@ -790,54 +785,21 @@ export interface NgReworkEventInfo {
 export interface NgOkScanInfo {
   serial: string;
   labelId: string | null;
-  mode: 'SERIAL_ONLY' | 'REWORK_PAIR' | 'INTERNAL_PAIR' | 'REPAIR_PAIR';
+  mode: 'SERIAL_ONLY' | 'REWORK_PAIR';
   workOrderTargetNumber: string | null;
   client: string | null;
   actorName: string;
   occurredAtUtc: string;
 }
 
-export interface StationScanInfo {
-  id: string;
-  seq: number;
-  labelId: string;
-  stageId: string;
-  stageCode: string;
-  stageName: string;
-  stageSeq: number;
-  attemptNo: number;
-  workOrderNumber: string | null;
-  actorName: string;
-  shiftCode: string;
-  lineCode: string;
-  note: string;
-  occurredAtUtc: string;
-}
-
-export interface RecentStationScanInfo {
-  id: string;
-  labelPayload: string;
-  result: 'OK' | 'NG';
-  stageCode: string;
-  defectName: string;
-  actorName: string;
-  occurredAtUtc: string;
-}
-
 export interface NgUnitDetail {
   unit: NgUnitInfo;
-  stationScans?: StationScanInfo[];
   ngEvents: NgEventInfo[];
   reworkEvents: NgReworkEventInfo[];
   okScan: NgOkScanInfo | null;
 }
 
 export interface NgWorkspaceCounts {
-  inProgress?: number;
-  readyPairing?: number;
-  stationWaiting?: number;
-  stationOkToday?: number;
-  stationNgToday?: number;
   quarantine: number;
   retest: number;
   qcHold: number;
@@ -851,28 +813,13 @@ export interface NgWorkspaceSummary {
   maxAttempts: number;
   /** Hak backend pelaku; tab yang tidak diizinkan tidak dibuka. */
   permissions: string[];
-  readyPairing?: NgUnitInfo[];
-  stationWaiting?: NgUnitInfo[];
-  recentStationScans?: RecentStationScanInfo[];
   quarantine: NgUnitInfo[];
   retest: NgUnitInfo[];
   qcHold: NgUnitInfo[];
-  nextAvailableInternalLabel?: string | null;
   nextAvailableNgLabel?: string | null;
   nextExpectedOkSerial?: string | null;
   activeWoOkCount?: number;
   activeWoTargetQty?: number;
-}
-
-export interface RecordStationOkResult {
-  unit: NgUnitInfo;
-  stationScan: StationScanInfo;
-  labelPayload: string;
-  nextStageCode?: string | null;
-  nextStageName?: string | null;
-  readyForPairing: boolean;
-  reused: boolean;
-  message: string;
 }
 
 export interface RecordNgResult {

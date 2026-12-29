@@ -34,7 +34,7 @@ public sealed class ProductionController : BaseApiController
 
     public sealed record SelectLineRequest(string? LineId);
 
-    /// <summary>Saran kode batch berikutnya (B01, B02, ...) untuk tanggal produksi tertentu.</summary>
+    /// <summary>Saran kode batch berikutnya (B51, B52, ...) untuk tanggal produksi tertentu.</summary>
     [HttpGet("next-batch")]
     public IActionResult NextBatch([FromQuery] string? date = null)
     {

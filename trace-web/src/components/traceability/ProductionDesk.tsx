@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { MasterCatalog, ProductionContext, ProductionOverview, WorkOrderInfo } from '@/types';
 import { cn } from '@/lib/cn';
+import { MIN_BATCH_CODE } from '@/lib/site';
 import { getIsoDate } from '@/lib/datetime';
 import { formatNumber } from '@/lib/formatters';
 import { Icon } from '@/components/ui/Icon';
@@ -40,7 +41,7 @@ interface UsbQueueResponse {
   jobs: UsbQueueJob[];
 }
 
-function emptyDraft(key: number, targetQty = '1950', productionDate = getIsoDate(), batchCode = 'B01'): WoDraft {
+function emptyDraft(key: number, targetQty = '1950', productionDate = getIsoDate(), batchCode = MIN_BATCH_CODE): WoDraft {
   return {
     key,
     number: '',
@@ -79,7 +80,6 @@ const FLOOR_HAK = [
   'production.manage',
   'admin.master',
   'admin.accounts',
-  'station.all',
   'repair.record',
   'ng.record',
   'scan.unit',
@@ -177,7 +177,7 @@ export function ProductionDesk() {
   }, [reload]);
 
   const canOperate = useMemo(
-    () => hak.some((item) => FLOOR_HAK.includes(item) || item.startsWith('station:')),
+    () => hak.some((item) => FLOOR_HAK.includes(item)),
     [hak],
   );
   const shiftChoices = catalog?.shifts ?? [];
@@ -207,12 +207,12 @@ export function ProductionDesk() {
       });
       if (response.ok) {
         const data = (await response.json()) as { batchCode?: string };
-        return data.batchCode ?? 'B01';
+        return data.batchCode ?? MIN_BATCH_CODE;
       }
     } catch {
       // Abaikan kegagalan preview batch.
     }
-    return 'B01';
+    return MIN_BATCH_CODE;
   }, []);
 
   const openModal = (): void => {
@@ -228,7 +228,7 @@ export function ProductionDesk() {
     setSkuId(matchingSkus[0]?.id ?? '');
     const today = getIsoDate();
     const defaultTarget = defaultPole?.code === '3P' ? '1950' : String((defaultPole?.innerCapacity ?? 12) * 10);
-    setDrafts([emptyDraft(0, defaultTarget, today, 'B01')]);
+    setDrafts([emptyDraft(0, defaultTarget, today, MIN_BATCH_CODE)]);
     setActiveKey(0);
     setModalOpen(true);
     void fetchNextBatchCode(today).then((code) => {
@@ -283,7 +283,7 @@ export function ProductionDesk() {
       }
       setProduction((await response.json()) as ProductionContext);
       setModalOpen(false);
-      setNotice('Sesi produksi Line aktif & label ID Internal, Inner, dan Outer otomatis di-generate.');
+      setNotice('Sesi produksi Line aktif & label Inner dan Outer otomatis di-generate.');
       await reload();
     } catch {
       setError('Tidak dapat menghubungi server.');
@@ -356,9 +356,9 @@ export function ProductionDesk() {
         return;
       }
       setProduction((await response.json()) as ProductionContext);
-      setAddDraft(emptyDraft(0, String(production?.targetQty ?? 1950), getIsoDate(), 'B01'));
+      setAddDraft(emptyDraft(0, String(production?.targetQty ?? 1950), getIsoDate(), MIN_BATCH_CODE));
       setAddWoOpen(false);
-      setNotice(`WO ${input.number} ditambahkan & label ID Internal, Inner, Outer otomatis di-generate.`);
+      setNotice(`WO ${input.number} ditambahkan & label Inner dan Outer otomatis di-generate.`);
     } finally {
       setBusy(false);
     }
@@ -562,7 +562,7 @@ export function ProductionDesk() {
                   <span className="login-label">Kode Batch</span>
                   <input className="login-input mono" value={addDraft.batchCode}
                     onChange={(event) => setAddDraft({ ...addDraft, batchCode: event.target.value.toUpperCase() })}
-                    placeholder="B01" />
+                    placeholder={MIN_BATCH_CODE} />
                 </label>
                 <label className="login-field">
                   <span className="login-label">Target Pcs</span>
@@ -614,7 +614,7 @@ export function ProductionDesk() {
                         {wo.client} • Ref kirim: {wo.shippingReference || '—'} • Target {formatNumber(wo.targetQty)} pcs
                         {snRange}
                       </p>
-                      {wo.intBatchId || wo.innerBatchId || wo.outerBatchId ? (
+                      {wo.innerBatchId || wo.outerBatchId ? (
                         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, fontSize: 12, alignItems: 'center' }}>
                           {canManage ? (
                             <button
@@ -624,7 +624,6 @@ export function ProductionDesk() {
                               disabled={busy}
                               onClick={() => {
                                 const list = [
-                                  wo.intBatchId ? { id: wo.intBatchId, label: 'INT' } : null,
                                   wo.innerBatchId ? { id: wo.innerBatchId, label: 'INNER' } : null,
                                   wo.outerBatchId ? { id: wo.outerBatchId, label: 'OUTER' } : null,
                                 ].filter((x): x is { id: string; label: string } => x !== null);
@@ -633,23 +632,6 @@ export function ProductionDesk() {
                             >
                               <Icon name="print" size={12} /> Kirim Cetak Argox (Semua)
                             </button>
-                          ) : null}
-                          {wo.intBatchId ? (
-                            <>
-                              {canManage ? (
-                                <button
-                                  type="button"
-                                  className="link"
-                                  disabled={busy}
-                                  onClick={() => void queueArgoxPrint([{ id: wo.intBatchId!, label: 'INT' }], wo.number)}
-                                >
-                                  Cetak INT
-                                </button>
-                              ) : null}
-                              <Link className="link" href={`/labels/preview?batch=${encodeURIComponent(wo.intBatchId)}&print=1`}>
-                                (Pratinjau INT)
-                              </Link>
-                            </>
                           ) : null}
                           {wo.innerBatchId ? (
                             <>
@@ -720,7 +702,7 @@ export function ProductionDesk() {
                 }
               >
                 <p className="helper" style={{ marginTop: 0 }}>
-                  INT: {usbQueue.pendingCounts.INT ?? 0} • INNER: {usbQueue.pendingCounts.INNER ?? 0} •{' '}
+                  NG: {usbQueue.pendingCounts.INT ?? 0} • INNER: {usbQueue.pendingCounts.INNER ?? 0} •{' '}
                   OUTER: {usbQueue.pendingCounts.OUTER ?? 0}. Aplikasi Argox Auto-Print di PC printer otomatis
                   mencetak sesuai gulungan yang dipilih.
                 </p>
@@ -728,7 +710,7 @@ export function ProductionDesk() {
                   {usbQueue.jobs.map((job) => (
                     <div key={job.jobId} className="list-row">
                       <div>
-                        <StatusBadge tone="info">{job.roll}</StatusBadge>{' '}
+                        <StatusBadge tone="info">{job.roll === 'INT' ? 'NG' : job.roll}</StatusBadge>{' '}
                         <b className="mono">{job.batchId}</b>
                         <p>
                           {job.workOrderNumber ? `WO ${job.workOrderNumber} • ` : ''}
@@ -818,6 +800,10 @@ export function ProductionDesk() {
                 </div>
 
                 <div className="eyebrow" style={{ marginTop: 14 }}>WORK ORDER HARI INI</div>
+                <p className="helper" style={{ margin: '4px 0 8px' }}>
+                  Web 2 tidak bisa mengecek serial Web 1. Jika SKU dan tanggalnya sama tetapi produknya berbeda,
+                  pakai Running Number Awal yang berbeda agar serial PLN tidak kembar.
+                </p>
                 {drafts.map((draft) => {
                   const qtyNum = Number.parseInt(draft.targetQty, 10) || 0;
                   const startNum = Number.parseInt(draft.startSeqText, 10) || 0;
@@ -849,7 +835,7 @@ export function ProductionDesk() {
                       <span className="login-label">Kode Batch</span>
                       <input className="login-input mono" value={draft.batchCode}
                         onChange={(event) => updateDraft(draft.key, { batchCode: event.target.value.toUpperCase() })}
-                        placeholder="B01" />
+                        placeholder={MIN_BATCH_CODE} />
                     </label>
                     <label className="login-field">
                       <span className="login-label">Target Pcs</span>
@@ -864,8 +850,8 @@ export function ProductionDesk() {
                     </label>
                     {innerBoxes > 0 && startNum > 0 ? (
                       <div className="helper" style={{ gridColumn: '1 / -1' }}>
-                        Otomatis generate: <b>{formatNumber(qtyNum)}</b> ID Internal •{' '}
-                        <b>{formatNumber(innerBoxes)}</b> Inner Box ({modalInnerCap}/box{remInner > 0 ? `, box akhir ${remInner} pcs` : ''}) •{' '}
+                        Otomatis generate: <b>{formatNumber(innerBoxes)}</b> Inner Box{' '}
+                        ({modalInnerCap}/box{remInner > 0 ? `, box akhir ${remInner} pcs` : ''}) •{' '}
                         <b>{formatNumber(outerBoxes)}</b> Outer Box ({modalOuterCap}/outer{remOuter > 0 ? `, outer akhir ${remOuter} inner` : ''}).
                         {prefixPreview ? (
                           <>
@@ -898,10 +884,10 @@ export function ProductionDesk() {
                   onClick={() => {
                     const key = Math.max(...drafts.map((item) => item.key)) + 1;
                     const last = drafts[drafts.length - 1];
-                    const nextNum = Number.parseInt(last?.batchCode.replace(/^B/i, '') ?? '1', 10);
-                    const nextBatch = Number.isFinite(nextNum) && nextNum >= 1
+                    const nextNum = Number.parseInt(last?.batchCode.replace(/^B/i, '') ?? '51', 10);
+                    const nextBatch = Number.isFinite(nextNum) && nextNum >= 51
                       ? `B${String(nextNum + 1).padStart(2, '0')}`
-                      : 'B02';
+                      : 'B52';
                     const prevStart = Number.parseInt(last?.startSeqText ?? '1', 10) || 1;
                     const prevQty = Number.parseInt(last?.targetQty ?? '0', 10) || 0;
                     const digits = Math.max(4, (last?.startSeqText ?? '0001').trim().length);

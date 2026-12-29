@@ -913,12 +913,12 @@ public sealed class ProductionSessionService : IProductionSessionService
         var batchCode = string.IsNullOrWhiteSpace(input.BatchCode)
             ? _labelStore.NextSuggestedBatchCode(rawDate)
             : PlnSerialRules.NormalizeBatchCode(input.BatchCode)
-              ?? throw FoundationErrors.BadRequest("WO_BATCH_CODE", "Kode batch wajib format B01..B99.");
+              ?? throw FoundationErrors.BadRequest("WO_BATCH_CODE", PlnSerialRules.BatchCodeRuleText);
 
         var batchKey = $"{rawDate}|{batchCode}";
         if (batchKeys.Contains(batchKey)
             || _store.BatchTakenOnDate(rawDate, batchCode)
-            || _labelStore.BatchExistsForDate(StockLabelRules.Internal, rawDate, batchCode))
+            || _labelStore.BatchExistsForDate(StockLabelRules.Inner, rawDate, batchCode))
         {
             throw FoundationErrors.Conflict("BATCH_DUPLICATE",
                 $"Batch {batchCode} pada tanggal {rawDate} sudah pernah digunakan. Pilih kode batch berikutnya.");
@@ -980,18 +980,6 @@ public sealed class ProductionSessionService : IProductionSessionService
     private void GenerateWorkOrderLabels(CallerPrincipal caller, WorkOrderRecord wo, string poleCode, int innerCap, int outerCap)
     {
         var (innerCount, outerCount) = SerialSequenceRules.ComputeExpectedCounts(wo.TargetQty, innerCap, outerCap);
-        var intResult = _labelStock.Generate(caller, new GenerateBatchInput
-        {
-            Namespace = StockLabelRules.Internal,
-            Quantity = wo.TargetQty,
-            ProductionDate = wo.ProductionDate,
-            BatchCode = wo.BatchCode,
-            WorkOrderId = wo.Id,
-            WorkOrderNumber = wo.Number,
-            Note = $"Auto WO {wo.Number} ({wo.ProductionDate} {wo.BatchCode})",
-            IdempotencyKey = $"AUTO-WO-{wo.Id}-INT",
-        });
-
         var innerResult = _labelStock.Generate(caller, new GenerateBatchInput
         {
             Namespace = StockLabelRules.Inner,
@@ -1018,10 +1006,9 @@ public sealed class ProductionSessionService : IProductionSessionService
             IdempotencyKey = $"AUTO-WO-{wo.Id}-OUTER",
         });
 
-        wo.IntBatchId = intResult.Batch.Id;
         wo.InnerBatchId = innerResult.Batch.Id;
         wo.OuterBatchId = outerResult.Batch.Id;
-        _store.UpdateWorkOrderBatches(wo.Id, wo.IntBatchId, wo.InnerBatchId, wo.OuterBatchId);
+        _store.UpdateWorkOrderBatches(wo.Id, wo.InnerBatchId, wo.OuterBatchId);
     }
 
     private static WorkOrderRecord MatchWorkOrder(ProductionSessionRecord session, string numberOrId)
@@ -1061,7 +1048,6 @@ public sealed class ProductionSessionService : IProductionSessionService
             ActiveWorkOrderSeqDigits = active?.SeqDigits,
             ActiveWorkOrderProductionDate = active?.ProductionDate,
             ActiveWorkOrderBatchCode = active?.BatchCode,
-            ActiveWorkOrderIntBatchId = active?.IntBatchId,
             ActiveWorkOrderInnerBatchId = active?.InnerBatchId,
             ActiveWorkOrderOuterBatchId = active?.OuterBatchId,
             WorkOrderClient = active?.Client,
@@ -1081,7 +1067,6 @@ public sealed class ProductionSessionService : IProductionSessionService
                 SeqDigits = item.SeqDigits,
                 ProductionDate = item.ProductionDate,
                 BatchCode = item.BatchCode,
-                IntBatchId = item.IntBatchId,
                 InnerBatchId = item.InnerBatchId,
                 OuterBatchId = item.OuterBatchId,
             }).ToList(),

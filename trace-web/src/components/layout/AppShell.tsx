@@ -4,8 +4,9 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import type { AuthProfile, HealthStatus, NgStation } from '@/types';
-import { buildNavigationGroups } from '@/lib/navigation';
+import type { AuthProfile, HealthStatus } from '@/types';
+import { NAVIGATION_GROUPS } from '@/lib/navigation';
+import { SITE_BADGE } from '@/lib/site';
 import { cn } from '@/lib/cn';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { Icon, type IconName } from '@/components/ui/Icon';
@@ -18,19 +19,11 @@ interface AppShellProps {
   subtitle: string;
   logoDataUrl: string;
   health: HealthStatus | null;
-  stations?: NgStation[];
 }
 
 type MenuMode = 'auto' | 'open' | 'closed';
 
-export function AppShell({
-  children,
-  profile,
-  companyName,
-  subtitle,
-  logoDataUrl,
-  stations,
-}: AppShellProps) {
+export function AppShell({ children, profile, companyName, subtitle, logoDataUrl, health }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [menuMode, setMenuMode] = useState<MenuMode>('auto');
@@ -44,7 +37,10 @@ export function AppShell({
     router.refresh();
   };
 
-  const groups = buildNavigationGroups(profile.permissions, stations);
+  const groups = NAVIGATION_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => profile.permissions.includes(item.requiredPermission)),
+  })).filter((group) => group.items.length > 0);
 
   return (
     <div
@@ -120,6 +116,7 @@ export function AppShell({
               <Icon name="shield" size={15} />
               Traceability MCB-CL
             </span>
+            <span className="badge ok">{SITE_BADGE}</span>
             {/* <div className="topbar-title">
               <b>End-of-Line Quality Gate</b>
               <small>MANUFACTURING &amp; ELECTRICAL ENGINEERING</small>

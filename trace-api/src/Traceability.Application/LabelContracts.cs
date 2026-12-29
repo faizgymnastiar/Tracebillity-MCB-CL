@@ -106,7 +106,7 @@ public sealed class LabelSequenceStateDto
 
 public sealed class GenerateBatchInput
 {
-    public string Namespace { get; set; } = "INT";
+    public string Namespace { get; set; } = "NG";
     public int Quantity { get; set; }
     /// <summary>Wajib untuk INNER/OUTER (1P, 3P, ...) — ikut tertanam di payload QR.</summary>
     public string Pole { get; set; } = string.Empty;
@@ -202,7 +202,7 @@ public sealed class LabelNamespaceStockDto
 
 public sealed class LabelStockSummaryDto
 {
-    public string Namespace { get; set; } = "INT";
+    public string Namespace { get; set; } = "NG";
     public bool UsbPrintEnabled { get; set; }
     public int TotalLabels { get; set; }
     public int AvailableStock { get; set; }

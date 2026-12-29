@@ -1,7 +1,6 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { AppShell } from '@/components/layout/AppShell';
-import { StationScanWorkspace } from '@/components/traceability/StationScanWorkspace';
 import { TraceDetailView } from '@/components/traceability/TraceDetailView';
 import { ApiOfflineNotice } from '@/components/ui/ApiOfflineNotice';
 import { EmptyState, Panel } from '@/components/ui/SharedUi';
@@ -9,8 +8,6 @@ import { getTraceSession, PERMISSIONS, readOperatorContext } from '@/server/sess
 import {
   TRACE_API_ORIGIN,
   getHealth,
-  getNgStations,
-  getNgSummary,
   getPublicConfig,
   getTraceDetail,
   isTraceApiReachable,
@@ -24,7 +21,7 @@ interface DetailPageProps {
 
 export default async function TraceDetailPage({ params }: DetailPageProps) {
   const { group, slug, id } = await params;
-  if (group !== 'traceability' || (slug !== 'database' && slug !== 'station')) notFound();
+  if (group !== 'traceability' || slug !== 'database') notFound();
 
   const [session, config, health, context] = await Promise.all([
     getTraceSession(),
@@ -34,55 +31,6 @@ export default async function TraceDetailPage({ params }: DetailPageProps) {
   ]);
   const { profile, remote } = session;
   if (!profile.authenticated || remote?.mustChangePassword) redirect('/login');
-
-  if (slug === 'station') {
-    const stationCode = decodeURIComponent(id).trim().toUpperCase();
-    const allowed =
-      profile.permissions.includes('station.all') || profile.permissions.includes(`station:${stationCode}`);
-    if (!allowed) redirect('/');
-
-    const online = await isTraceApiReachable();
-    if (!online) {
-      return (
-        <AppShell
-          profile={profile}
-          companyName={config.companyName}
-          subtitle={config.subtitle}
-          logoDataUrl={config.logoDataUrl}
-          health={health}
-          stations={config.ngStations}
-        >
-          <ApiOfflineNotice origin={TRACE_API_ORIGIN} />
-        </AppShell>
-      );
-    }
-
-    const [summary, stations] = await Promise.all([
-      getNgSummary(context, stationCode),
-      getNgStations(context),
-    ]);
-
-    return (
-      <AppShell
-        profile={profile}
-        companyName={config.companyName}
-        subtitle={config.subtitle}
-        logoDataUrl={config.logoDataUrl}
-        health={health}
-        stations={config.ngStations}
-      >
-        <StationScanWorkspace
-          stationCode={stationCode}
-          initialSummary={summary}
-          initialStations={stations}
-          contextVersion={session.production?.contextVersion ?? null}
-          production={session.production}
-          permissions={profile.permissions}
-        />
-      </AppShell>
-    );
-  }
-
   if (!profile.permissions.includes(PERMISSIONS.history)) redirect('/');
 
   const online = await isTraceApiReachable();
@@ -103,7 +51,6 @@ export default async function TraceDetailPage({ params }: DetailPageProps) {
       subtitle={config.subtitle}
       logoDataUrl={config.logoDataUrl}
       health={health}
-      stations={config.ngStations}
     >
       {detail ? (
         <TraceDetailView detail={detail} />

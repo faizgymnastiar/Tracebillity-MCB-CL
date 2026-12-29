@@ -1,6 +1,6 @@
 'use client';
 
-import { buildRolePresets, matchingRole } from '@/lib/roles';
+import { matchingRole, ROLE_PRESETS } from '@/lib/roles';
 
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -195,7 +195,6 @@ export function AccountsPanel() {
   }
 
   const activeSessions = sessions.filter((item) => !item.revoked);
-  const rolePresets = buildRolePresets(permissions);
 
   return (
     <div className="stack">
@@ -280,12 +279,12 @@ export function AccountsPanel() {
           </label>
           <div style={{ gridColumn: '1 / -1' }}>
             <label>Preset role
-              <select value={matchingRole(draft.permissions, permissions)?.label ?? ''} onChange={(event) => {
-                const role = rolePresets.find((item) => item.label === event.target.value);
+              <select value={matchingRole(draft.permissions)?.label ?? ''} onChange={(event) => {
+                const role = ROLE_PRESETS.find((item) => item.label === event.target.value);
                 if (role) setDraft((current) => ({ ...current, permissions: [...role.permissions] }));
               }}>
                 <option value="">Izin khusus</option>
-                {rolePresets.map((role) => <option key={role.label} value={role.label}>{role.label}</option>)}
+                {ROLE_PRESETS.map((role) => <option key={role.label} value={role.label}>{role.label}</option>)}
               </select>
             </label>
             <span className="helper" style={{ display: 'block', marginBottom: 6 }}>

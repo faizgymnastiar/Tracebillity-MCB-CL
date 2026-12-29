@@ -1,3 +1,4 @@
+import { SITE_BADGE } from '@/lib/site';
 import type { PublicConfig } from '@/types';
 
 interface LoginBrandPanelProps {
@@ -21,6 +22,7 @@ export function LoginBrandPanel({ config }: LoginBrandPanelProps) {
         <img className="login-logo" src="/LELCO Manufacturing White Logo.png" alt="LELCO Manufacturing" />
         <h1>{config.loginTitle}</h1>
         <p>{config.subtitle}</p>
+        <p><b>{SITE_BADGE}</b></p>
       </div>
 
       <footer className="login-brand-footer">{config.footerTopText}</footer>

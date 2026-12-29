@@ -53,8 +53,8 @@ export async function POST(request: Request): Promise<NextResponse> {
   await clearOperatorSession();
   if (isForm) {
     const jar = await cookies();
-    if (remember) jar.set('trace_login_email', email, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 30 });
-    else jar.delete('trace_login_email');
+    if (remember) jar.set('trace_simple_login_email', email, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 30 });
+    else jar.delete('trace_simple_login_email');
     return formRedirect(outcome.result.profile.mustChangePassword ? '/login' : '/');
   }
 

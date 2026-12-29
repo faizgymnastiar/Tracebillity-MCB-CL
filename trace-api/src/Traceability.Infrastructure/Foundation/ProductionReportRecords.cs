@@ -45,7 +45,7 @@ internal static class ProductionReportRecords
             {
                 Id = row.GetString(0), IsoDate = Wib.IsoDate(at), DayName = Wib.DayName(at),
                 Waktu = Wib.FullTimestamp(at), Category = category, Sn = row.GetString(3),
-                Status = category switch { "NG" => "NG", "REWORK" => "OK setelah repair", _ => "OK" },
+                Status = category switch { "NG" => "NG", "REWORK" => "OK setelah rework", _ => "OK" },
                 Station = row.GetString(4), Sku = row.GetString(5), Wo = row.GetString(6),
                 Destination = row.GetString(7), Line = row.GetString(8), Shift = row.GetString(9),
                 Operator = row.GetString(10), Keterangan = row.GetString(11),

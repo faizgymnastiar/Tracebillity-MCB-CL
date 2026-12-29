@@ -3,12 +3,7 @@ import { proxyJson } from '@/server/trace-proxy';
 
 export const dynamic = 'force-dynamic';
 
-/** Ringkasan antrean station, repair, dan pairing ID & SN. */
-export async function GET(request: Request): Promise<NextResponse> {
-  const { searchParams } = new URL(request.url);
-  const stationCode = searchParams.get('stationCode')?.trim() ?? '';
-  return proxyJson('/api/v1/ng/summary', {
-    requireOperator: true,
-    query: stationCode ? { stationCode } : undefined,
-  });
+/** Ringkasan karantina, Uji ulang, Tahan QC, dan OK akhir hari ini (WIB). */
+export async function GET(): Promise<NextResponse> {
+  return proxyJson('/api/v1/ng/summary', { requireOperator: true });
 }

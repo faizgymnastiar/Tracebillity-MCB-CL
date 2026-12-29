@@ -103,7 +103,7 @@ public sealed class LabelStockService : ILabelStockService
     public PagedResult<LabelBatchDto> ListBatches(LabelBatchQuery query)
     {
         var canonical = string.IsNullOrWhiteSpace(query.Namespace)
-            ? StockLabelRules.Internal
+            ? StockLabelRules.Ng
             : RequireValidNamespace(query.Namespace);
         ApplyDayRange(query.From, query.To, out var fromUtc, out var toUtc);
         var page = ClampPage(query.Page);
@@ -152,7 +152,7 @@ public sealed class LabelStockService : ILabelStockService
     public PagedResult<PrintJobDto> ListPrintJobs(PrintJobQuery query)
     {
         var canonical = string.IsNullOrWhiteSpace(query.Namespace)
-            ? StockLabelRules.Internal
+            ? StockLabelRules.Ng
             : RequireValidNamespace(query.Namespace);
         if (!string.IsNullOrWhiteSpace(query.Status) && !PrintJobStatus.IsKnown(query.Status))
         {
@@ -194,7 +194,7 @@ public sealed class LabelStockService : ILabelStockService
 
         if (!StockLabelRules.TryParse(text, out var actualNs, out _, out var labelId, out _))
         {
-            var sampleNs = expected ?? StockLabelRules.Internal;
+            var sampleNs = expected ?? StockLabelRules.Ng;
             throw FoundationErrors.BadRequest("QR_NOT_INTERNAL",
                 $"Payload bukan label stok valid. Gunakan format {StockLabelRules.PayloadPrefix(sampleNs)}000001 " +
                 $"atau {StockLabelRules.IdPrefix(sampleNs)}000001.");
@@ -246,10 +246,10 @@ public sealed class LabelStockService : ILabelStockService
         }
 
         var pole = string.Empty;
-        if (canonical is StockLabelRules.Internal or StockLabelRules.Ng)
+        if (canonical == StockLabelRules.Ng)
         {
             if (!string.IsNullOrWhiteSpace(input.Pole))
-                throw FoundationErrors.BadRequest("LABEL_POLE", "ID Internal tidak memakai pilihan pole.");
+                throw FoundationErrors.BadRequest("LABEL_POLE", "Label NG tidak memakai pilihan pole.");
         }
         else
         {
@@ -260,11 +260,13 @@ public sealed class LabelStockService : ILabelStockService
                 throw FoundationErrors.BadRequest("LABEL_POLE", $"Pole {pole} tidak aktif di Master Produksi.");
         }
 
-        var productionDate = (input.ProductionDate ?? string.Empty).Trim();
-        var batchCode = string.IsNullOrWhiteSpace(input.BatchCode)
+        // Label NG selalu bernomor NG:000001 (tanpa tanggal/batch) agar tulisan "NG" terbaca di stiker.
+        var isNg = canonical == StockLabelRules.Ng;
+        var productionDate = isNg ? string.Empty : (input.ProductionDate ?? string.Empty).Trim();
+        var batchCode = isNg || string.IsNullOrWhiteSpace(input.BatchCode)
             ? string.Empty
             : PlnSerialRules.NormalizeBatchCode(input.BatchCode)
-              ?? throw FoundationErrors.BadRequest("BATCH_CODE", "Format kode batch harus B01..B99.");
+              ?? throw FoundationErrors.BadRequest("BATCH_CODE", PlnSerialRules.BatchCodeRuleText);
 
         if (!string.IsNullOrWhiteSpace(productionDate) &&
             !DateOnly.TryParseExact(productionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
@@ -596,7 +598,7 @@ public sealed class LabelStockService : ILabelStockService
     {
         var canonical = StockLabelRules.NormalizeNamespace(raw);
         return canonical ?? throw FoundationErrors.BadRequest("LABEL_NAMESPACE",
-            $"Namespace label \"{raw}\" tidak dikenal. Gunakan INT, INNER, atau OUTER.");
+            $"Namespace label \"{raw}\" tidak dikenal. Gunakan NG, INNER, atau OUTER.");
     }
 
     private void AssertSequenceSafe(string canonical)

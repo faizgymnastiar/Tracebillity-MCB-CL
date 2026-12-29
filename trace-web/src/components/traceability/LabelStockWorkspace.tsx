@@ -66,23 +66,23 @@ interface NamespaceMeta {
   regexHint: string;
 }
 
-const NAMESPACE_ORDER: LabelNamespace[] = ['INT', 'INNER', 'OUTER'];
+const NAMESPACE_ORDER: LabelNamespace[] = ['NG', 'INNER', 'OUTER'];
 
 const NAMESPACE_META: Record<LabelNamespace, NamespaceMeta> = {
-  INT: {
-    key: 'INT',
-    label: 'ID Internal',
-    shortLabel: 'Internal',
-    eyebrow: 'TRACEABILITY • STOK ID INTERNAL UNIT',
-    subtitle: 'Stiker QR ID Internal unit (dipakai dari station pertama hingga Pairing ID & SN)',
-    sampleId: 'INT-000001',
-    samplePayload: 'INT:000001',
-    sampleBatch: 'LB-INT-000001',
-    boundColumnLabel: 'Terikat serial PLN',
+  NG: {
+    key: 'NG',
+    label: 'Label NG',
+    shortLabel: 'NG',
+    eyebrow: 'TRACEABILITY • STOK LABEL QR NG',
+    subtitle: 'Stiker QR internal unit karantina NG (sinkron Scan NG & OK Akhir)',
+    sampleId: 'NG-000001',
+    samplePayload: 'NG:000001',
+    sampleBatch: 'LB-000001',
+    boundColumnLabel: 'Terikat serial',
     boundKpiLabel: 'Terikat unit',
-    boundKpiMeta: 'Dipakai pada Station / Pairing',
-    notePlaceholder: 'mis. stok awal ID Internal, maks. 200 karakter',
-    regexHint: '^INT:\\d{6,}$',
+    boundKpiMeta: 'Dipakai pada Scan NG / Rework',
+    notePlaceholder: 'mis. stok awal lini NG, maks. 200 karakter',
+    regexHint: '^NG:\\d{6,}$',
   },
   INNER: {
     key: 'INNER',
@@ -179,7 +179,7 @@ function countChip(label: string, count: number): string {
  */
 export function LabelStockWorkspace({
   initialSummary,
-  initialNamespace = 'INT',
+  initialNamespace = 'NG',
   canManage,
   title = 'Generate ID',
 }: LabelStockWorkspaceProps) {
@@ -363,9 +363,9 @@ export function LabelStockWorkspace({
         body: JSON.stringify({
           namespace: activeNs,
           quantity: Number.parseInt(quantity, 10),
-          ...(activeNs === 'INT' ? {} : { pole }),
-          ...(productionDate ? { productionDate } : {}),
-          ...(batchCode.trim() ? { batchCode: batchCode.trim().toUpperCase() } : {}),
+          ...(activeNs === 'NG' ? {} : { pole }),
+          ...(activeNs !== 'NG' && productionDate ? { productionDate } : {}),
+          ...(activeNs !== 'NG' && batchCode.trim() ? { batchCode: batchCode.trim().toUpperCase() } : {}),
           note,
           idempotencyKey,
         }),
@@ -920,12 +920,12 @@ export function LabelStockWorkspace({
               <p className="helper" style={{ marginTop: 0 }}>
                 Sequence <b>{activeNs}</b> terpisah dari kategori lain (contoh ID: <code className="mono">{nsMeta.sampleId}</code>,
                 payload QR: <code className="mono">{nsMeta.samplePayload}</code>, batch: <code className="mono">{nsMeta.sampleBatch}</code>).
-                {activeNs !== 'INT'
+                {activeNs !== 'NG'
                   ? ` Setiap ID ${activeNs} yang dipindai di halaman Packing ${nsMeta.shortLabel} otomatis berubah dari AVAILABLE menjadi BOUND.`
-                  : ' Setiap ID Internal yang dipindai di station pertama otomatis berubah dari AVAILABLE menjadi BOUND.'}
+                  : ' Setiap ID NG yang dipindai di halaman Scan NG otomatis berubah dari AVAILABLE menjadi BOUND.'}
               </p>
               <form onSubmit={submitGenerate} className="form-grid">
-                {activeNs !== 'INT' ? (
+                {activeNs !== 'NG' ? (
                   <label style={{ gridColumn: '1 / -1' }}>
                     Jenis QR (pole)
                     <select
@@ -961,6 +961,8 @@ export function LabelStockWorkspace({
                     Wajib lebih dari 0; batas per permintaan mengikuti Trace:Labels:MaxPerRequest.
                   </span>
                 </label>
+                {activeNs !== 'NG' ? (
+                <>
                 <label>
                   Tanggal Produksi (opsional)
                   <input
@@ -981,9 +983,11 @@ export function LabelStockWorkspace({
                       setBatchCode(event.target.value.toUpperCase());
                       setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`));
                     }}
-                    placeholder="B01 (otomatis jika kosong)"
+                    placeholder="B51 (otomatis jika kosong)"
                   />
                 </label>
+                </>
+                ) : null}
                 <label>
                   Catatan batch
                   <input

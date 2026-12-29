@@ -1,6 +1,6 @@
 # Desain Web 2 (branch `web-simple`)
 
-Status: menunggu persetujuan. Tanggal: 2026-12-29.
+Status: disetujui. Tanggal: 2026-12-29.
 
 ## 1. Tujuan dan alasan
 
@@ -51,7 +51,7 @@ Yang tetap mengikuti versi terbaru, karena menyatu dengan generate per WO:
 - WO memiliki tanggal produksi, batch, dan serial PLN otomatis. Target tidak harus kelipatan isi inner.
 - Hak Scan NG (`ng.record`) dan Rework (`repair.record`) terpisah.
 
-**Perlu dikonfirmasi:** di `1ed7b78`, unit hasil rework wajib masuk ke WO lain (`WO_SAME`). Di versi terbaru boleh kembali ke WO asal. Usulan: Web 2 memperbolehkan WO asal.
+**Disetujui:** di `1ed7b78`, unit hasil rework wajib masuk ke WO lain (`WO_SAME`). Di versi terbaru boleh kembali ke WO asal. Web 2 memperbolehkan WO asal.
 
 ## 4. Label dan penomoran
 

@@ -655,7 +655,7 @@ public sealed class ProductionStore
         return Sql.ScalarLong(connection,
             "SELECT COUNT(1) FROM work_orders w " +
             "WHERE w.production_date = @date AND upper(w.batch_code) = upper(@batch) " +
-            "AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id));",
+            "AND (w.inner_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id));",
             ("@date", productionDate), ("@batch", batchCode)) > 0;
     }
 
@@ -667,7 +667,7 @@ public sealed class ProductionStore
             "SELECT COUNT(1) FROM work_orders w " +
             "WHERE upper(w.serial_prefix) = upper(@prefix) " +
             "AND w.start_seq <= @endSeq AND (w.start_seq + w.target_qty - 1) >= @startSeq " +
-            "AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id));",
+            "AND (w.inner_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id));",
             ("@prefix", serialPrefix), ("@startSeq", startSeq), ("@endSeq", endSeq)) > 0;
     }
 
@@ -695,28 +695,28 @@ public sealed class ProductionStore
             ("@id", workOrderId));
     }
 
-    public void UpdateWorkOrderBatches(string workOrderId, string? intBatchId, string? innerBatchId, string? outerBatchId)
+    public void UpdateWorkOrderBatches(string workOrderId, string? innerBatchId, string? outerBatchId)
     {
         using var connection = _db.OpenConnection();
         Sql.Execute(connection,
-            "UPDATE work_orders SET int_batch_id = @intId, inner_batch_id = @innerId, outer_batch_id = @outerId " +
+            "UPDATE work_orders SET inner_batch_id = @innerId, outer_batch_id = @outerId " +
             "WHERE id = @id;",
-            ("@intId", intBatchId), ("@innerId", innerBatchId), ("@outerId", outerBatchId), ("@id", workOrderId));
+            ("@innerId", innerBatchId), ("@outerId", outerBatchId), ("@id", workOrderId));
     }
 
     private static void InsertWorkOrderCore(DbConnection connection, string sessionId, WorkOrderRecord workOrder)
     {
         Sql.Execute(connection,
             "INSERT INTO work_orders (id, session_id, number, client, shipping_reference, target_qty, " +
-            "serial_prefix, start_seq, seq_digits, production_date, batch_code, int_batch_id, inner_batch_id, outer_batch_id, created_at_utc) " +
+            "serial_prefix, start_seq, seq_digits, production_date, batch_code, inner_batch_id, outer_batch_id, created_at_utc) " +
             "VALUES (@id, @sessionId, @number, @client, @shipping, @target, @prefix, @startSeq, @digits, " +
-            "@prodDate, @batchCode, @intId, @innerId, @outerId, @created);",
+            "@prodDate, @batchCode, @innerId, @outerId, @created);",
             ("@id", workOrder.Id), ("@sessionId", sessionId), ("@number", workOrder.Number),
             ("@client", workOrder.Client), ("@shipping", workOrder.ShippingReference),
             ("@target", workOrder.TargetQty), ("@prefix", workOrder.SerialPrefix),
             ("@startSeq", workOrder.StartSeq), ("@digits", workOrder.SeqDigits),
             ("@prodDate", workOrder.ProductionDate), ("@batchCode", workOrder.BatchCode),
-            ("@intId", workOrder.IntBatchId), ("@innerId", workOrder.InnerBatchId), ("@outerId", workOrder.OuterBatchId),
+            ("@innerId", workOrder.InnerBatchId), ("@outerId", workOrder.OuterBatchId),
             ("@created", workOrder.CreatedAtUtc));
     }
 
@@ -724,7 +724,7 @@ public sealed class ProductionStore
     {
         return Sql.ReadList(connection,
             "SELECT id, session_id, number, client, shipping_reference, target_qty, " +
-            "serial_prefix, start_seq, seq_digits, production_date, batch_code, int_batch_id, inner_batch_id, outer_batch_id, created_at_utc " +
+            "serial_prefix, start_seq, seq_digits, production_date, batch_code, inner_batch_id, outer_batch_id, created_at_utc " +
             "FROM work_orders WHERE session_id = @sessionId ORDER BY created_at_utc, number;",
             (reader) => new WorkOrderRecord
             {
@@ -739,7 +739,6 @@ public sealed class ProductionStore
                 SeqDigits = Sql.Int(reader, "seq_digits"),
                 ProductionDate = Sql.Text(reader, "production_date"),
                 BatchCode = Sql.Text(reader, "batch_code"),
-                IntBatchId = Sql.NullableText(reader, "int_batch_id"),
                 InnerBatchId = Sql.NullableText(reader, "inner_batch_id"),
                 OuterBatchId = Sql.NullableText(reader, "outer_batch_id"),
                 CreatedAtUtc = Sql.Text(reader, "created_at_utc"),

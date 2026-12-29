@@ -71,7 +71,12 @@ public static class PlnSerialRules
     public static string BuildDateStamp6(DateOnly date) =>
         date.ToString("yyMMdd", CultureInfo.InvariantCulture);
 
-    /// <summary>Normalisasi kode batch produksi ("1"/"01"/"B1"/"B01" → "B01").</summary>
+    /// <summary>Batch Web 2 mulai B51; B01..B50 dipakai Web 1 agar nomor label kedua web tidak kembar.</summary>
+    public const int MinBatchNumber = 51;
+
+    public const string BatchCodeRuleText = "Kode batch Web 2 harus B51..B999 (B01..B50 dipakai Web 1).";
+
+    /// <summary>Normalisasi kode batch produksi ("51"/"B51" → "B51").</summary>
     public static string? NormalizeBatchCode(string? raw)
     {
         var text = (raw ?? string.Empty).Trim().ToUpperInvariant();
@@ -79,7 +84,7 @@ public static class PlnSerialRules
 
         if (!text.StartsWith('B'))
         {
-            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var num) || num is < 1 or > 999)
+            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var num) || num is < MinBatchNumber or > 999)
             {
                 return null;
             }
@@ -87,7 +92,7 @@ public static class PlnSerialRules
         }
 
         var tail = text[1..];
-        if (!int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed is < 1 or > 999)
+        if (!int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed is < MinBatchNumber or > 999)
         {
             return null;
         }

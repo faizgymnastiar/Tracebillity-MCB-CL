@@ -3,10 +3,10 @@ import { cookies } from 'next/headers';
 import { matchingRole } from '@/lib/roles';
 import type { AuthProfile, AuthProfileDto, OperatorContext, ProductionContext } from '@/types';
 
-export const OPERATOR_COOKIE = 'trace_operator';
-export const ADMIN_COOKIE = 'trace_admin';
+export const OPERATOR_COOKIE = 'trace_simple_operator';
+export const ADMIN_COOKIE = 'trace_simple_admin';
 /** Token sesi login dari trace-api; hanya server Next.js yang boleh membacanya. */
-export const SESSION_COOKIE = 'trace_session';
+export const SESSION_COOKIE = 'trace_simple_session';
 
 export const PERMISSIONS = {
   view: 'traceability.view',
@@ -20,7 +20,6 @@ export const PERMISSIONS = {
 /** Hak operasi backend yang dianggap "boleh menulis" di layar traceability. */
 const WRITE_HAK = [
   'production.manage',
-  'station.all',
   'repair.record',
   'ng.record',
   'scan.unit',
@@ -29,7 +28,7 @@ const WRITE_HAK = [
 ];
 
 function hasWritePermission(permissions: string[]): boolean {
-  return permissions.some((item) => WRITE_HAK.includes(item) || item.startsWith('station:'));
+  return permissions.some((item) => WRITE_HAK.includes(item));
 }
 /** Hak generate/cetak label internal (Fase 2) — terpisah dari hak scan. */
 const LABEL_HAK = ['print.manage'];

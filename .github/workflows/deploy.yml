@@ -1,8 +1,8 @@
-name: deploy
+name: deploy-web-simple
 
 on:
   push:
-    branches: [main]
+    branches: [web-simple]
   workflow_dispatch:
 
 concurrency:
@@ -51,27 +51,31 @@ jobs:
           TRACE_API_ORIGIN: http://127.0.0.1:5080
 
   deploy:
-    name: deploy ke server ltncore
+    name: deploy Web 2 ke server ltncore
     runs-on: self-hosted
     needs: [trace-api, trace-web]
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/web-simple'
     steps:
-      - name: Pull terbaru & rebuild Docker di /opt/traceability-mcb
+      - name: Pull terbaru & rebuild Docker di /opt/traceability-mcb-simple
         run: |
           set -euo pipefail
-          cd /opt/traceability-mcb
-          git fetch origin main
+          if [ ! -f /opt/traceability-mcb-simple/deployment/.env ]; then
+            echo "::warning::Web 2 belum disiapkan di server (lihat docs/traceability/Web-Simple.md). Deploy dilewati."
+            exit 0
+          fi
+          cd /opt/traceability-mcb-simple
+          git fetch origin web-simple
           git reset --hard "${{ github.sha }}"
 
-          cd /opt/traceability-mcb/deployment
+          cd /opt/traceability-mcb-simple/deployment
           docker compose config --quiet
           docker compose up -d --build --remove-orphans
           docker image prune -f
 
-          # Tunggu healthcheck maksimal ~30 detik memakai TRACE_PUBLIC_PORT dari .env (default 8185)
+          # Tunggu healthcheck maksimal ~30 detik memakai TRACE_PUBLIC_PORT dari .env (default 8186)
           RAW_PORT=$(grep -E '^TRACE_PUBLIC_PORT=' .env 2>/dev/null | tail -n1 | cut -d'=' -f2- | tr -d '\r"'"'" || true)
           APP_PORT="${RAW_PORT##*:}"
-          APP_PORT="${APP_PORT:-8185}"
+          APP_PORT="${APP_PORT:-8186}"
 
           for i in $(seq 1 15); do
             if curl -fsS "http://127.0.0.1:${APP_PORT}/healthz" >/dev/null; then

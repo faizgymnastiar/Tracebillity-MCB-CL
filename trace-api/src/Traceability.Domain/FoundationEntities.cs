@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace Traceability.Domain;
 
 /// <summary>Status umum master/akun. Penonaktifan hanya memengaruhi pilihan baru.</summary>
@@ -21,8 +19,6 @@ public static class EntityStatus
 public static class PermissionCatalog
 {
     public const string ProductionManage = "production.manage";
-    public const string StationAll = "station.all";
-    public const string StationPrefix = "station:";
     public const string RepairRecord = "repair.record";
     public const string ScanUnit = "scan.unit";
     public const string ScanInner = "scan.inner";
@@ -33,71 +29,49 @@ public static class PermissionCatalog
     public const string AdminMaster = "admin.master";
     public const string AdminAccounts = "admin.accounts";
 
-    private static readonly Regex StationPermissionPattern =
-        new(@"^station:([A-Za-z0-9_-]{2,24})$", RegexOptions.Compiled);
-
     public static readonly string[] SelectableBase =
     {
-        ProductionManage, StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        ProductionManage, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
         PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
 
     public static readonly string[] All =
     {
-        ProductionManage, StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        ProductionManage, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
         PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
 
     public static readonly Dictionary<string, string> Labels = new(StringComparer.Ordinal)
     {
         [ProductionManage] = "Kelola Sesi Produksi & WO Line",
-        [StationAll] = "Scan OK Semua Station Inspeksi",
-        [NgRecord] = "Operator Pos Scan NG",
-        [RepairRecord] = "Operator Pos Repair Unit",
-        [ScanUnit] = "Final Station Inspection (Pairing ID & SN PLN)",
+        [NgRecord] = "Operator Scan NG",
+        [RepairRecord] = "Operator Rework Selesai",
+        [ScanUnit] = "Scan OK Akhir",
         [ScanInner] = "Scan Packing Inner Box",
         [ScanOuter] = "Scan Packing Outer Box",
-        [PrintManage] = "Generate & Cetak ID (Internal / Box)",
+        [PrintManage] = "Generate & Cetak ID (NG / Box)",
         [HistoryRead] = "Baca Riwayat & Laporan",
         [AdminMaster] = "Kelola Master Produksi",
         [AdminAccounts] = "Kelola Akun & Izin",
     };
 
-    /// <summary>Hak produksi inti: station, pos NG, repair, pairing SN, inner, dan outer.</summary>
+    /// <summary>Hak produksi inti: scan NG, rework, OK akhir, inner, dan outer.</summary>
     public static readonly string[] CoreScan =
     {
-        StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
     };
 
     /// <summary>Hak bawaan untuk akun admin yang diprovisioning.</summary>
     public static readonly string[] AdminDefaults =
     {
-        ProductionManage, StationAll, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
+        ProductionManage, NgRecord, RepairRecord, ScanUnit, ScanInner, ScanOuter,
         PrintManage, HistoryRead, AdminMaster, AdminAccounts,
     };
-
-    public static string StationPermission(string stageCode) =>
-        $"{StationPrefix}{stageCode.Trim().ToUpperInvariant()}";
-
-    public static bool TryParseStationPermission(string? value, out string stageCode)
-    {
-        stageCode = string.Empty;
-        if (string.IsNullOrWhiteSpace(value)) return false;
-        var match = StationPermissionPattern.Match(value.Trim());
-        if (!match.Success) return false;
-        stageCode = match.Groups[1].Value.ToUpperInvariant();
-        return true;
-    }
 
     public static string? NormalizeOne(string? permission)
     {
         var trimmed = (permission ?? string.Empty).Trim();
         if (trimmed.Length == 0) return null;
-        if (TryParseStationPermission(trimmed, out var stageCode))
-        {
-            return StationPermission(stageCode);
-        }
-
         return All.Contains(trimmed, StringComparer.Ordinal) ? trimmed : null;
     }
 
@@ -226,7 +200,6 @@ public sealed class WorkOrderRecord
     public int SeqDigits { get; set; } = 4;
     public string ProductionDate { get; set; } = string.Empty;
     public string BatchCode { get; set; } = string.Empty;
-    public string? IntBatchId { get; set; }
     public string? InnerBatchId { get; set; }
     public string? OuterBatchId { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;

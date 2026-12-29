@@ -148,7 +148,7 @@ public sealed class LabelStore
         var used = Sql.ReadList(connection,
             "SELECT DISTINCT batch_code FROM (" +
             "  SELECT w.batch_code FROM work_orders w WHERE w.production_date = @date AND w.batch_code <> '' " +
-            "  AND (w.int_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id)) " +
+            "  AND (w.inner_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id)) " +
             "  UNION ALL " +
             "  SELECT batch_code FROM label_batches WHERE production_date = @date AND batch_code <> ''" +
             ") t;",
@@ -156,7 +156,7 @@ public sealed class LabelStore
             ("@date", productionDate))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        for (var i = 1; i <= 999; i++)
+        for (var i = PlnSerialRules.MinBatchNumber; i <= 999; i++)
         {
             var candidate = i >= 100 ? $"B{i:D3}" : $"B{i:D2}";
             if (!used.Contains(candidate)) return candidate;
@@ -598,7 +598,7 @@ public sealed class LabelStore
     // -----------------------------------------------------------------------
 
     private static string CanonicalNamespace(string? ns) =>
-        StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Internal;
+        StockLabelRules.NormalizeNamespace(ns) ?? StockLabelRules.Ng;
 
     private static long AllocateBlock(DbConnection connection, string canonical, int quantity, string nowUtc)
     {
