@@ -32,7 +32,6 @@ services:
       Trace__Labels__LedgerPath: /labels/issuance.log
       Trace__BootstrapAdmin__Email: ${TRACE_DEV_BOOTSTRAP_EMAIL:-dev-admin@example.test}
       Trace__BootstrapAdmin__Password: ${TRACE_DEV_BOOTSTRAP_PASSWORD:-}
-      Trace__Ng__SerialPattern: ${TRACE_DEV_SERIAL_PATTERN:-DEV-SN-[0-9]+}
     volumes:
       - ../trace-api:/workspace
       - api-artifacts:/artifacts

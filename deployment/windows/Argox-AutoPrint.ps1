@@ -1,14 +1,16 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
     Aplikasi desktop otomatis untuk mencetak label INT, INNER, dan OUTER ke printer ARGOX X-3200 PPLB.
 #>
 [CmdletBinding()]
 param(
-    [string]$TemplateDir = (Join-Path $PSScriptRoot 'templates')
+    [string]$TemplateDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot masih kosong di nilai bawaan param saat dijalankan dengan powershell -File (5.1).
+if (!$TemplateDir) { $TemplateDir = Join-Path $PSScriptRoot 'templates' }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Printing
@@ -65,6 +67,7 @@ function Get-DefaultProfiles {
             VerticalGapMm = 5.0
             QrOffsetXMm   = 0.0
             QrOffsetYMm   = 0.0
+            ScalePercent  = 92.0
         }
     }
 }
@@ -130,6 +133,9 @@ function Load-AgentConfig {
         PrinterName = ''
         Email       = ''
         PasswordEnc = ''
+        AppUrl2     = 'http://192.168.1.198:8186'
+        Email2      = ''
+        PasswordEnc2 = ''
         AutoConnect = $false
     }
     if (Test-Path -LiteralPath $script:ConfigPath) {
@@ -139,6 +145,9 @@ function Load-AgentConfig {
             if ($raw.PrinterName) { $cfg.PrinterName = [string]$raw.PrinterName }
             if ($raw.Email) { $cfg.Email = [string]$raw.Email }
             if ($raw.PasswordEnc) { $cfg.PasswordEnc = [string]$raw.PasswordEnc }
+            if ($null -ne $raw.AppUrl2) { $cfg.AppUrl2 = [string]$raw.AppUrl2 }
+            if ($raw.Email2) { $cfg.Email2 = [string]$raw.Email2 }
+            if ($raw.PasswordEnc2) { $cfg.PasswordEnc2 = [string]$raw.PasswordEnc2 }
             if ($null -ne $raw.AutoConnect) { $cfg.AutoConnect = [bool]$raw.AutoConnect }
         } catch {
             # Gunakan default bila config rusak.
@@ -148,19 +157,23 @@ function Load-AgentConfig {
 }
 
 function Save-AgentConfig {
-    param([string]$AppUrl, [string]$PrinterName, [string]$Email, [string]$PlainPassword, [bool]$AutoConnect)
+    param([string]$PrinterName, [object[]]$Sites, [bool]$AutoConnect)
     New-Item -ItemType Directory -Force -Path $script:UserFolder | Out-Null
-    $enc = ''
-    if (![string]::IsNullOrEmpty($PlainPassword)) {
-        $sec = ConvertTo-SecureString -String $PlainPassword -AsPlainText -Force
-        $enc = ConvertFrom-SecureString -SecureString $sec
+    $enc = foreach ($site in $Sites) {
+        $plain = $site.TxtPass.Text
+        if ([string]::IsNullOrEmpty($plain)) { '' }
+        else { ConvertFrom-SecureString -SecureString (ConvertTo-SecureString -String $plain -AsPlainText -Force) }
     }
+    # Kunci tanpa akhiran "2" sama dengan aplikasi lama, jadi pengaturan Web 1 yang tersimpan tetap terbaca.
     @{
-        AppUrl      = $AppUrl
-        PrinterName = $PrinterName
-        Email       = $Email
-        PasswordEnc = $enc
-        AutoConnect = $AutoConnect
+        AppUrl       = $Sites[0].TxtUrl.Text.Trim()
+        Email        = $Sites[0].TxtEmail.Text.Trim()
+        PasswordEnc  = @($enc)[0]
+        AppUrl2      = $Sites[1].TxtUrl.Text.Trim()
+        Email2       = $Sites[1].TxtEmail.Text.Trim()
+        PasswordEnc2 = @($enc)[1]
+        PrinterName  = $PrinterName
+        AutoConnect  = $AutoConnect
     } | ConvertTo-Json | Set-Content -LiteralPath $script:ConfigPath -Encoding UTF8
 }
 
@@ -221,7 +234,6 @@ function Test-PrinterReady {
 # ---------------------------------------------------------------------------
 $script:Profiles = Load-Profiles
 $script:Config = Load-AgentConfig
-$script:AuthSession = $null
 $script:Connected = $false
 $script:BusyPrinting = $false
 $script:ActiveRoll = 'INT'
@@ -232,38 +244,26 @@ $script:PendingCounts = @{ INT = 0; INNER = 0; OUTER = 0 }
 # ---------------------------------------------------------------------------
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Argox Auto-Print — Traceability MCB-CL'
-$form.Size = New-Object System.Drawing.Size(820, 680)
-$form.MinimumSize = New-Object System.Drawing.Size(780, 640)
+$form.Size = New-Object System.Drawing.Size(820, 702)
+$form.MinimumSize = New-Object System.Drawing.Size(780, 662)
 $form.StartPosition = 'CenterScreen'
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
 
 $panelConn = New-Object System.Windows.Forms.GroupBox
-$panelConn.Text = 'Koneksi Server & Printer'
+$panelConn.Text = 'Koneksi Server dan Printer (kosongkan baris web yang tidak dipakai)'
 $panelConn.Location = New-Object System.Drawing.Point(14, 10)
-$panelConn.Size = New-Object System.Drawing.Size(776, 122)
+$panelConn.Size = New-Object System.Drawing.Size(776, 144)
 $form.Controls.Add($panelConn)
-
-$lblUrl = New-Object System.Windows.Forms.Label
-$lblUrl.Text = 'URL Server:'
-$lblUrl.Location = New-Object System.Drawing.Point(14, 26)
-$lblUrl.Size = New-Object System.Drawing.Size(82, 22)
-$panelConn.Controls.Add($lblUrl)
-
-$txtUrl = New-Object System.Windows.Forms.TextBox
-$txtUrl.Location = New-Object System.Drawing.Point(100, 23)
-$txtUrl.Size = New-Object System.Drawing.Size(270, 24)
-$txtUrl.Text = $script:Config.AppUrl
-$panelConn.Controls.Add($txtUrl)
 
 $lblPrn = New-Object System.Windows.Forms.Label
 $lblPrn.Text = 'Printer:'
-$lblPrn.Location = New-Object System.Drawing.Point(385, 26)
-$lblPrn.Size = New-Object System.Drawing.Size(55, 22)
+$lblPrn.Location = New-Object System.Drawing.Point(14, 26)
+$lblPrn.Size = New-Object System.Drawing.Size(82, 22)
 $panelConn.Controls.Add($lblPrn)
 
 $cmbPrinter = New-Object System.Windows.Forms.ComboBox
-$cmbPrinter.Location = New-Object System.Drawing.Point(445, 23)
-$cmbPrinter.Size = New-Object System.Drawing.Size(314, 24)
+$cmbPrinter.Location = New-Object System.Drawing.Point(100, 23)
+$cmbPrinter.Size = New-Object System.Drawing.Size(480, 24)
 $cmbPrinter.DropDownStyle = 'DropDownList'
 $printers = Get-InstalledPrinters
 foreach ($p in $printers) { [void]$cmbPrinter.Items.Add($p) }
@@ -276,44 +276,57 @@ if ($script:Config.PrinterName -and $cmbPrinter.Items.Contains($script:Config.Pr
 }
 $panelConn.Controls.Add($cmbPrinter)
 
-$lblEmail = New-Object System.Windows.Forms.Label
-$lblEmail.Text = 'Email Akun:'
-$lblEmail.Location = New-Object System.Drawing.Point(14, 58)
-$lblEmail.Size = New-Object System.Drawing.Size(82, 22)
-$panelConn.Controls.Add($lblEmail)
-
-$txtEmail = New-Object System.Windows.Forms.TextBox
-$txtEmail.Location = New-Object System.Drawing.Point(100, 55)
-$txtEmail.Size = New-Object System.Drawing.Size(220, 24)
-$txtEmail.Text = $script:Config.Email
-$panelConn.Controls.Add($txtEmail)
-
-$lblPass = New-Object System.Windows.Forms.Label
-$lblPass.Text = 'Password:'
-$lblPass.Location = New-Object System.Drawing.Point(335, 58)
-$lblPass.Size = New-Object System.Drawing.Size(68, 22)
-$panelConn.Controls.Add($lblPass)
-
-$txtPass = New-Object System.Windows.Forms.TextBox
-$txtPass.Location = New-Object System.Drawing.Point(406, 55)
-$txtPass.Size = New-Object System.Drawing.Size(180, 24)
-$txtPass.UseSystemPasswordChar = $true
-$txtPass.Text = Unprotect-SavedPassword -Enc $script:Config.PasswordEnc
-$panelConn.Controls.Add($txtPass)
-
 $btnConnect = New-Object System.Windows.Forms.Button
 $btnConnect.Text = 'Hubungkan & Auto-Print'
-$btnConnect.Location = New-Object System.Drawing.Point(598, 53)
+$btnConnect.Location = New-Object System.Drawing.Point(598, 21)
 $btnConnect.Size = New-Object System.Drawing.Size(161, 29)
 $btnConnect.BackColor = [System.Drawing.Color]::FromArgb(22, 101, 52)
 $btnConnect.ForeColor = [System.Drawing.Color]::White
 $btnConnect.FlatStyle = 'Flat'
 $panelConn.Controls.Add($btnConnect)
 
+function New-SiteRow {
+    # Satu baris koneksi: alamat web, email, dan password. Status login/antrean disimpan per web.
+    param([string]$Name, [int]$Top, [string]$Url, [string]$Email, [string]$PasswordEnc)
+    $site = @{
+        Name    = $Name
+        Session = $null
+        RetryAt = [DateTime]::MinValue
+        Enabled = $false
+        Error   = ''
+        Pending = @{ INT = 0; INNER = 0; OUTER = 0 }
+    }
+    $specs = @(
+        @{ Key = $null;      Text = "${Name} URL:"; X = 14;  W = 82 },
+        @{ Key = 'TxtUrl';   Text = $Url;           X = 100; W = 236 },
+        @{ Key = $null;      Text = 'Email:';       X = 346; W = 44 },
+        @{ Key = 'TxtEmail'; Text = $Email;         X = 392; W = 170 },
+        @{ Key = $null;      Text = 'Password:';    X = 572; W = 66 },
+        @{ Key = 'TxtPass';  Text = '';             X = 640; W = 119 }
+    )
+    foreach ($s in $specs) {
+        if ($s.Key) { $ctl = New-Object System.Windows.Forms.TextBox } else { $ctl = New-Object System.Windows.Forms.Label }
+        $offset = if ($s.Key) { 0 } else { 3 }
+        $ctl.Location = New-Object System.Drawing.Point($s.X, ($Top + $offset))
+        $ctl.Size = New-Object System.Drawing.Size($s.W, 24)
+        $ctl.Text = $s.Text
+        $panelConn.Controls.Add($ctl)
+        if ($s.Key) { $site[$s.Key] = $ctl }
+    }
+    $site.TxtPass.UseSystemPasswordChar = $true
+    $site.TxtPass.Text = Unprotect-SavedPassword -Enc $PasswordEnc
+    return $site
+}
+
+$script:Sites = @(
+    (New-SiteRow -Name 'Web 1' -Top 55 -Url $script:Config.AppUrl -Email $script:Config.Email -PasswordEnc $script:Config.PasswordEnc),
+    (New-SiteRow -Name 'Web 2' -Top 86 -Url $script:Config.AppUrl2 -Email $script:Config.Email2 -PasswordEnc $script:Config.PasswordEnc2)
+)
+
 $lblConnStatus = New-Object System.Windows.Forms.Label
 $lblConnStatus.Text = 'Status: Belum terhubung'
-$lblConnStatus.Location = New-Object System.Drawing.Point(14, 90)
-$lblConnStatus.Size = New-Object System.Drawing.Size(740, 22)
+$lblConnStatus.Location = New-Object System.Drawing.Point(14, 117)
+$lblConnStatus.Size = New-Object System.Drawing.Size(745, 22)
 $lblConnStatus.ForeColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
 $panelConn.Controls.Add($lblConnStatus)
 
@@ -322,7 +335,7 @@ $panelConn.Controls.Add($lblConnStatus)
 # ---------------------------------------------------------------------------
 $panelRolls = New-Object System.Windows.Forms.GroupBox
 $panelRolls.Text = '1. Pilih Gulungan Stiker yang Sedang Terpasang di Printer ARGOX'
-$panelRolls.Location = New-Object System.Drawing.Point(14, 140)
+$panelRolls.Location = New-Object System.Drawing.Point(14, 162)
 $panelRolls.Size = New-Object System.Drawing.Size(776, 134)
 $form.Controls.Add($panelRolls)
 
@@ -352,7 +365,7 @@ $panelRolls.Controls.Add($btnRollOuter)
 # ---------------------------------------------------------------------------
 $panelCal = New-Object System.Windows.Forms.GroupBox
 $panelCal.Text = '2. Posisi Terkunci untuk Gulungan Aktif (Tidak Memengaruhi Gulungan Lain)'
-$panelCal.Location = New-Object System.Drawing.Point(14, 282)
+$panelCal.Location = New-Object System.Drawing.Point(14, 304)
 $panelCal.Size = New-Object System.Drawing.Size(776, 102)
 $form.Controls.Add($panelCal)
 
@@ -387,14 +400,14 @@ $numVGap.Maximum = [decimal]20
 $panelCal.Controls.Add($numVGap)
 
 $lblQrX = New-Object System.Windows.Forms.Label
-$lblQrX.Text = 'Geser QR X (mm):'
+$lblQrX.Text = 'Geser QR X:'
 $lblQrX.Location = New-Object System.Drawing.Point(14, 62)
-$lblQrX.Size = New-Object System.Drawing.Size(115, 22)
+$lblQrX.Size = New-Object System.Drawing.Size(78, 22)
 $panelCal.Controls.Add($lblQrX)
 
 $numQrX = New-Object System.Windows.Forms.NumericUpDown
-$numQrX.Location = New-Object System.Drawing.Point(132, 59)
-$numQrX.Size = New-Object System.Drawing.Size(72, 24)
+$numQrX.Location = New-Object System.Drawing.Point(94, 59)
+$numQrX.Size = New-Object System.Drawing.Size(60, 24)
 $numQrX.DecimalPlaces = 1
 $numQrX.Increment = [decimal]0.5
 $numQrX.Minimum = [decimal]-10
@@ -402,19 +415,33 @@ $numQrX.Maximum = [decimal]10
 $panelCal.Controls.Add($numQrX)
 
 $lblQrY = New-Object System.Windows.Forms.Label
-$lblQrY.Text = 'Geser QR Y (mm):'
-$lblQrY.Location = New-Object System.Drawing.Point(222, 62)
-$lblQrY.Size = New-Object System.Drawing.Size(115, 22)
+$lblQrY.Text = 'QR Y:'
+$lblQrY.Location = New-Object System.Drawing.Point(164, 62)
+$lblQrY.Size = New-Object System.Drawing.Size(42, 22)
 $panelCal.Controls.Add($lblQrY)
 
 $numQrY = New-Object System.Windows.Forms.NumericUpDown
-$numQrY.Location = New-Object System.Drawing.Point(340, 59)
-$numQrY.Size = New-Object System.Drawing.Size(72, 24)
+$numQrY.Location = New-Object System.Drawing.Point(208, 59)
+$numQrY.Size = New-Object System.Drawing.Size(60, 24)
 $numQrY.DecimalPlaces = 1
 $numQrY.Increment = [decimal]0.5
 $numQrY.Minimum = [decimal]-10
 $numQrY.Maximum = [decimal]10
 $panelCal.Controls.Add($numQrY)
+
+$lblScale = New-Object System.Windows.Forms.Label
+$lblScale.Text = 'Skala Outer (%):'
+$lblScale.Location = New-Object System.Drawing.Point(312, 62)
+$lblScale.Size = New-Object System.Drawing.Size(112, 22)
+$panelCal.Controls.Add($lblScale)
+
+$numScale = New-Object System.Windows.Forms.NumericUpDown
+$numScale.Location = New-Object System.Drawing.Point(426, 59)
+$numScale.Size = New-Object System.Drawing.Size(72, 24)
+$numScale.Minimum = [decimal]80
+$numScale.Maximum = [decimal]100
+$numScale.Value = [decimal]100
+$panelCal.Controls.Add($numScale)
 
 $btnSaveCal = New-Object System.Windows.Forms.Button
 $btnSaveCal.Text = 'Simpan Posisi Roll Ini'
@@ -433,12 +460,12 @@ $panelCal.Controls.Add($btnTestPrint)
 # ---------------------------------------------------------------------------
 $lblLog = New-Object System.Windows.Forms.Label
 $lblLog.Text = 'Log Cetak Otomatis:'
-$lblLog.Location = New-Object System.Drawing.Point(16, 392)
+$lblLog.Location = New-Object System.Drawing.Point(16, 414)
 $lblLog.Size = New-Object System.Drawing.Size(200, 20)
 $form.Controls.Add($lblLog)
 
 $txtLog = New-Object System.Windows.Forms.TextBox
-$txtLog.Location = New-Object System.Drawing.Point(14, 414)
+$txtLog.Location = New-Object System.Drawing.Point(14, 436)
 $txtLog.Size = New-Object System.Drawing.Size(776, 212)
 $txtLog.Multiline = $true
 $txtLog.ScrollBars = 'Vertical'
@@ -455,7 +482,7 @@ function Write-AgentLog {
 
 function Refresh-RollButtons {
     $specs = @(
-        @{ Key = 'INT';   Btn = $btnRollInt;   Title = 'ID INTERNAL (QR 20x10 • 4 Kolom)' },
+        @{ Key = 'INT';   Btn = $btnRollInt;   Title = 'INT / NG (QR 20x10 • 4 Kolom)' },
         @{ Key = 'INNER'; Btn = $btnRollInner; Title = 'INNER BOX (75x75 • 1 Kolom)' },
         @{ Key = 'OUTER'; Btn = $btnRollOuter; Title = 'OUTER BOX (50x130 • 2 Kolom)' }
     )
@@ -489,6 +516,10 @@ function Load-CalibrationInputs {
     $numQrY.Enabled = $isBox
     $numQrX.Value = [decimal]$p.QrOffsetXMm
     $numQrY.Value = [decimal]$p.QrOffsetYMm
+    # Hanya desain Outer yang bisa dikecilkan; roll lain selalu 100%.
+    $numScale.Enabled = ($script:ActiveRoll -eq 'OUTER')
+    $scaleValue = if ($script:ActiveRoll -eq 'OUTER') { [double]$p.ScalePercent } else { 100 }
+    $numScale.Value = [decimal][Math]::Min(100, [Math]::Max(80, $scaleValue))
 }
 
 function Select-Roll {
@@ -504,14 +535,16 @@ function Select-Roll {
 }
 
 function Invoke-ApiLogin {
-    $base = $txtUrl.Text.Trim().TrimEnd('/')
+    param([hashtable]$Site)
+    $base = $Site.TxtUrl.Text.Trim().TrimEnd('/')
     if (!(Test-AllowedAppUrl -UrlText $base)) {
         throw 'Gunakan HTTPS atau alamat LAN/lokal (http://192.168.x.x / 10.x.x.x / localhost).'
     }
-    $body = @{ email = $txtEmail.Text.Trim(); password = $txtPass.Text } | ConvertTo-Json
+    $body = @{ email = $Site.TxtEmail.Text.Trim(); password = $Site.TxtPass.Text } | ConvertTo-Json
     $session = $null
-    Invoke-RestMethod -Uri "$base/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $body -SessionVariable session | Out-Null
-    $script:AuthSession = $session
+    Invoke-RestMethod -Uri "$base/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $body `
+        -SessionVariable session -TimeoutSec 8 | Out-Null
+    $Site.Session = $session
 }
 
 function Print-ClaimedJob {
@@ -551,6 +584,7 @@ function Print-ClaimedJob {
         OUTER = @{ Width = 130.0; Height = 50.0; QrLeft = 66.0; QrTop = 37.5; QrSize = 8.6; Rotate = $true; Columns = 2; ColumnGap = 5.0 }
     }
     $tpl = $boxTemplates[$ns]
+    $scale = if ($ns -eq 'OUTER') { [double]$profile.ScalePercent / 100 } else { 1.0 }
     $pole = ([string]$Job.pole).ToLowerInvariant()
     $imgPath = Join-Path $TemplateDir ("{0}-{1}.jpg" -f $ns.ToLowerInvariant(), $pole)
     if (!$pole -or !(Test-Path -LiteralPath $imgPath)) {
@@ -563,70 +597,107 @@ function Print-ClaimedJob {
         [double]$tpl.QrLeft + [double]$profile.QrOffsetXMm,
         [double]$tpl.QrTop + [double]$profile.QrOffsetYMm,
         [double]$tpl.QrSize, [bool]$tpl.Rotate, [int]$tpl.Columns, [double]$tpl.ColumnGap,
-        [double]$profile.LeftMarginMm, [double]$profile.VerticalGapMm, 25, $progressCb)
+        [double]$profile.LeftMarginMm, [double]$profile.VerticalGapMm, 25, $progressCb, $scale)
 }
 
-function Poll-QueueAndPrint {
-    if (!$script:Connected -or $script:BusyPrinting) { return }
-    $base = $txtUrl.Text.Trim().TrimEnd('/')
-    $printerName = [string]$cmbPrinter.SelectedItem
+function Update-QueueTotals {
+    foreach ($key in @('INT', 'INNER', 'OUTER')) {
+        $sum = 0
+        foreach ($site in $script:Sites) { if ($site.Enabled) { $sum += [int]$site.Pending[$key] } }
+        $script:PendingCounts[$key] = $sum
+    }
+    Refresh-RollButtons
+}
+
+function Update-StatusLine {
+    param([string]$Extra = '')
+    $parts = foreach ($site in $script:Sites) {
+        if (!$site.Enabled) { continue }
+        if ($site.Error) { "$($site.Name): $($site.Error)" } else { "$($site.Name): terhubung" }
+    }
+    $tail = if ($Extra) { $Extra } else { "Siap mencetak roll $($script:ActiveRoll)" }
+    $lblConnStatus.Text = (@($parts) -join ' | ') + " | $tail"
+}
+
+function Invoke-SitePoll {
+    # Cek antrean satu web lalu cetak paling banyak satu job. Kegagalan satu web tidak menghentikan web lainnya.
+    param([hashtable]$Site, [string]$PrinterName)
+    if (!$Site.Enabled -or [DateTime]::Now -lt $Site.RetryAt) { return }
+    $base = $Site.TxtUrl.Text.Trim().TrimEnd('/')
     try {
-        $queue = Invoke-RestMethod -Uri "$base/api/v1/labels/usb-queue" -WebSession $script:AuthSession
-        $script:PendingCounts['INT'] = [int]($queue.pendingCounts.INT)
-        $script:PendingCounts['INNER'] = [int]($queue.pendingCounts.INNER)
-        $script:PendingCounts['OUTER'] = [int]($queue.pendingCounts.OUTER)
-        Refresh-RollButtons
-
-        $activeCount = [int]$script:PendingCounts[$script:ActiveRoll]
-        if ($activeCount -le 0) {
-            $lblConnStatus.Text = "Terhubung ($base) — Siap mencetak roll $($script:ActiveRoll)"
-            return
+        if ($null -eq $Site.Session) {
+            Invoke-ApiLogin -Site $Site
+            Write-AgentLog "$($Site.Name) terhubung ke $base."
         }
+        $queue = Invoke-RestMethod -Uri "$base/api/v1/labels/usb-queue" -WebSession $Site.Session -TimeoutSec 8
+        foreach ($key in @('INT', 'INNER', 'OUTER')) { $Site.Pending[$key] = [int]($queue.pendingCounts.$key) }
+        $Site.Error = ''
+        Update-QueueTotals
 
-        $printerErr = Test-PrinterReady -PrinterName $printerName
-        if ($printerErr) {
-            $lblConnStatus.Text = $printerErr
-            return
-        }
+        if ([int]$Site.Pending[$script:ActiveRoll] -le 0) { return }
+        $printerErr = Test-PrinterReady -PrinterName $PrinterName
+        if ($printerErr) { return $printerErr }
 
-        $script:BusyPrinting = $true
         $claimBody = @{ roll = $script:ActiveRoll } | ConvertTo-Json
         $claimed = Invoke-RestMethod -Uri "$base/api/v1/labels/usb-queue/claim-next" -Method Post `
-            -ContentType 'application/json' -Body $claimBody -WebSession $script:AuthSession
+            -ContentType 'application/json' -Body $claimBody -WebSession $Site.Session
         $job = $claimed.job
         if ($null -eq $job) { return }
 
         $jobId = [string]$job.jobId
-        Write-AgentLog "Mengambil job $jobId ($($job.namespace) • $($job.batchId) • $($job.quantity) label)..."
+        Write-AgentLog "[$($Site.Name)] Mengambil job $jobId ($($job.namespace) • $($job.batchId) • $($job.quantity) label)..."
         $state = 'FAILED'
         try {
-            Print-ClaimedJob -Job $job -PrinterName $printerName
+            Print-ClaimedJob -Job $job -PrinterName $PrinterName
             $state = 'SPOOLED'
-            Write-AgentLog "Selesai kirim ke Argox: $($job.batchId) ($($job.quantity) label) [SPOOLED]."
+            Write-AgentLog "[$($Site.Name)] Selesai kirim ke Argox: $($job.batchId) ($($job.quantity) label) [SPOOLED]."
         } catch {
             $state = 'FAILED'
-            Write-AgentLog "GAGAL cetak $($job.batchId): $($_.Exception.Message)"
+            Write-AgentLog "[$($Site.Name)] GAGAL cetak $($job.batchId): $($_.Exception.Message)"
         } finally {
             try {
                 $reportBody = @{ state = $state } | ConvertTo-Json
                 Invoke-RestMethod -Uri "$base/api/v1/labels/print-jobs/$jobId/usb/report" -Method Post `
-                    -ContentType 'application/json' -Body $reportBody -WebSession $script:AuthSession | Out-Null
+                    -ContentType 'application/json' -Body $reportBody -WebSession $Site.Session | Out-Null
             } catch {
-                Write-AgentLog "Peringatan: gagal melapor status $state untuk job $jobId."
+                Write-AgentLog "[$($Site.Name)] Peringatan: gagal melapor status $state untuk job $jobId."
             }
         }
     } catch {
         $msg = $_.Exception.Message
-        if ($msg -match '401' -or $msg -match 'Unauthorized') {
-            try {
-                Invoke-ApiLogin
-                Write-AgentLog 'Sesi diperbarui otomatis.'
-            } catch {
-                $lblConnStatus.Text = "Sesi habis / gagal login ulang: $($_.Exception.Message)"
-            }
-        } else {
-            $lblConnStatus.Text = "Gagal cek antrean: $msg"
+        if ($null -ne $Site.Session -and ($msg -match '401' -or $msg -match 'Unauthorized')) {
+            # Sesi habis: login ulang pada putaran berikutnya.
+            $Site.Session = $null
+            return
         }
+        if ($Site.Error -ne $msg) { Write-AgentLog "[$($Site.Name)] Gagal: $msg" }
+        $Site.Error = $msg
+        $Site.RetryAt = [DateTime]::Now.AddSeconds(20)
+        foreach ($key in @('INT', 'INNER', 'OUTER')) { $Site.Pending[$key] = 0 }
+        Update-QueueTotals
+    }
+}
+
+function Poll-QueueAndPrint {
+    if (!$script:Connected -or $script:BusyPrinting) { return }
+    $printerName = [string]$cmbPrinter.SelectedItem
+    $script:BusyPrinting = $true
+    try {
+        $extra = ''
+        foreach ($site in $script:Sites) {
+            if (!$script:Connected) { return }
+            # Gulungan dibaca ulang sebelum tiap web, termasuk bila dicatat lewat Set-ArgoxRoll.ps1.
+            $recorded = Get-ActiveRoll -PrinterName $printerName
+            if ($recorded -ne $script:ActiveRoll) {
+                $script:ActiveRoll = $recorded
+                Refresh-RollButtons
+                Load-CalibrationInputs
+                Write-AgentLog "Gulungan aktif mengikuti catatan printer: $recorded."
+            }
+            $result = Invoke-SitePoll -Site $site -PrinterName $printerName
+            if ($result) { $extra = [string]$result }
+        }
+        if ($script:Connected) { Update-StatusLine -Extra $extra }
     } finally {
         $script:BusyPrinting = $false
     }
@@ -636,32 +707,62 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 2000
 $timer.Add_Tick({ Poll-QueueAndPrint })
 
+function Set-ConnectionInputs {
+    param([bool]$Enabled)
+    foreach ($site in $script:Sites) {
+        $site.TxtUrl.Enabled = $Enabled
+        $site.TxtEmail.Enabled = $Enabled
+        $site.TxtPass.Enabled = $Enabled
+    }
+    $cmbPrinter.Enabled = $Enabled
+}
+
 function Start-AgentConnection {
     $printerName = [string]$cmbPrinter.SelectedItem
     if ([string]::IsNullOrWhiteSpace($printerName)) {
         [System.Windows.Forms.MessageBox]::Show('Pilih printer ARGOX terlebih dahulu.', 'Perhatian') | Out-Null
         return
     }
+    foreach ($site in $script:Sites) {
+        $site.Enabled = [bool]($site.TxtUrl.Text.Trim() -and $site.TxtEmail.Text.Trim() -and $site.TxtPass.Text)
+        $site.Session = $null
+        $site.Error = ''
+        $site.RetryAt = [DateTime]::MinValue
+    }
+    $active = @($script:Sites | Where-Object { $_.Enabled })
+    if ($active.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show('Isi URL, email, dan password minimal untuk satu web.', 'Perhatian') | Out-Null
+        return
+    }
+    $btnConnect.Enabled = $false
     try {
-        $btnConnect.Enabled = $false
-        Invoke-ApiLogin
-        Save-AgentConfig -AppUrl $txtUrl.Text.Trim() -PrinterName $printerName -Email $txtEmail.Text.Trim() `
-            -PlainPassword $txtPass.Text -AutoConnect $true
+        $errors = @()
+        foreach ($site in $active) {
+            try {
+                Invoke-ApiLogin -Site $site
+                Write-AgentLog "$($site.Name) terhubung ke $($site.TxtUrl.Text.Trim())."
+            } catch {
+                $site.Error = $_.Exception.Message
+                $site.RetryAt = [DateTime]::Now.AddSeconds(20)
+                $errors += "$($site.Name): $($site.Error)"
+                Write-AgentLog "$($site.Name) gagal terhubung: $($site.Error)"
+            }
+        }
+        if ($errors.Count -eq $active.Count) {
+            [System.Windows.Forms.MessageBox]::Show("Gagal terhubung.`r`n$($errors -join "`r`n")", 'Error Koneksi') | Out-Null
+            return
+        }
+        Save-AgentConfig -PrinterName $printerName -Sites $script:Sites -AutoConnect $true
         $script:Connected = $true
         $btnConnect.Text = 'Berhenti'
         $btnConnect.BackColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
-        $txtUrl.Enabled = $false
-        $txtEmail.Enabled = $false
-        $txtPass.Enabled = $false
-        $cmbPrinter.Enabled = $false
+        Set-ConnectionInputs -Enabled $false
         $script:ActiveRoll = Get-ActiveRoll -PrinterName $printerName
         Refresh-RollButtons
         Load-CalibrationInputs
-        Write-AgentLog "Terhubung ke $($txtUrl.Text.Trim()) | Printer: $printerName | Roll aktif: $($script:ActiveRoll)"
+        Write-AgentLog "Printer: $printerName | Roll aktif: $($script:ActiveRoll)"
         $timer.Start()
         Poll-QueueAndPrint
-    } catch {
-        [System.Windows.Forms.MessageBox]::Show("Gagal terhubung: $($_.Exception.Message)", 'Error Koneksi') | Out-Null
     } finally {
         $btnConnect.Enabled = $true
     }
@@ -672,10 +773,7 @@ function Stop-AgentConnection {
     $script:Connected = $false
     $btnConnect.Text = 'Hubungkan & Auto-Print'
     $btnConnect.BackColor = [System.Drawing.Color]::FromArgb(22, 101, 52)
-    $txtUrl.Enabled = $true
-    $txtEmail.Enabled = $true
-    $txtPass.Enabled = $true
-    $cmbPrinter.Enabled = $true
+    Set-ConnectionInputs -Enabled $true
     $lblConnStatus.Text = 'Status: Dihentikan oleh operator'
     Write-AgentLog 'Auto-Print dihentikan.'
 }
@@ -701,8 +799,9 @@ $btnSaveCal.Add_Click({
     $p.VerticalGapMm = [double]$numVGap.Value
     $p.QrOffsetXMm = [double]$numQrX.Value
     $p.QrOffsetYMm = [double]$numQrY.Value
+    if ($script:ActiveRoll -eq 'OUTER') { $p.ScalePercent = [double]$numScale.Value }
     Save-Profiles -Profiles $script:Profiles
-    Write-AgentLog "Posisi roll $($script:ActiveRoll) disimpan (MarginKiri=$($p.LeftMarginMm)mm, Gap=$($p.VerticalGapMm)mm, QrX=$($p.QrOffsetXMm)mm, QrY=$($p.QrOffsetYMm)mm)."
+    Write-AgentLog "Posisi roll $($script:ActiveRoll) disimpan (MarginKiri=$($p.LeftMarginMm)mm, Gap=$($p.VerticalGapMm)mm, QrX=$($p.QrOffsetXMm)mm, QrY=$($p.QrOffsetYMm)mm, Skala=$($numScale.Value)%)."
 })
 
 $btnTestPrint.Add_Click({
@@ -715,7 +814,7 @@ $btnTestPrint.Add_Click({
     try {
         $data = [ArgoxPplb]::BuildTestRow($script:ActiveRoll, $TemplateDir,
             [double]$numLeftM.Value, [double]$numVGap.Value,
-            [double]$numQrX.Value, [double]$numQrY.Value)
+            [double]$numQrX.Value, [double]$numQrY.Value, [double]$numScale.Value / 100)
         [ArgoxPplb]::Send($printerName, "Tes Kalibrasi $($script:ActiveRoll)", $data)
         Write-AgentLog "Tes cetak 1 baris $($script:ActiveRoll) dikirim ke $printerName."
     } catch {
@@ -727,7 +826,7 @@ $form.Add_Shown({
     $script:ActiveRoll = Get-ActiveRoll -PrinterName ([string]$cmbPrinter.SelectedItem)
     Refresh-RollButtons
     Load-CalibrationInputs
-    if ($script:Config.AutoConnect -and $txtEmail.Text -and $txtPass.Text -and $cmbPrinter.SelectedItem) {
+    if ($script:Config.AutoConnect -and $cmbPrinter.SelectedItem) {
         Start-AgentConnection
     }
 })

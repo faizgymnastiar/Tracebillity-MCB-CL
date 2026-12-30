@@ -526,7 +526,7 @@ export function NgReworkWorkspace({
                       className="scan-input mono"
                       value={ngLabel}
                       onChange={(event) => setNgLabel(event.target.value.toUpperCase())}
-                      placeholder="SCAN QR INT:261224:B01:0001"
+                      placeholder="SCAN QR INT:26M30:0001"
                       autoComplete="off"
                       autoFocus
                       disabled={busy || !production}

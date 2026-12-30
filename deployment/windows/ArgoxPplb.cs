@@ -20,12 +20,12 @@ public static class ArgoxPplb
     {
         if (string.IsNullOrEmpty(idOrPayload)) return string.Empty;
         string trimmed = idOrPayload.Trim().ToUpperInvariant();
-        Match box = Regex.Match(trimmed, @"^(?:INNER|OUTER)[:\-][1-9][0-9]?P[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$");
+        Match box = Regex.Match(trimmed, @"^(?:INNER|OUTER)[:\-][1-9][0-9]?P[:\-](\d{2}[A-HJ-M]\d{2}|\d{6}[:\-]B\d{2,3})[:\-](\d{4,})$");
         if (box.Success)
-            return box.Groups[1].Value + "-" + box.Groups[2].Value + " \u2022 " + box.Groups[3].Value;
-        Match unit = Regex.Match(trimmed, @"^(?:INT|NG)[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$");
+            return box.Groups[1].Value.Replace(':', '-') + " \u2022 " + box.Groups[2].Value;
+        Match unit = Regex.Match(trimmed, @"^(?:INT|NG)[:\-](\d{2}[A-HJ-M]\d{2}|\d{6}[:\-]B\d{2,3})[:\-](\d{4,})$");
         if (unit.Success)
-            return unit.Groups[1].Value + "-" + unit.Groups[2].Value + " \u2022 " + unit.Groups[3].Value;
+            return unit.Groups[1].Value.Replace(':', '-') + " \u2022 " + unit.Groups[2].Value;
         return idOrPayload;
     }
 
@@ -92,7 +92,7 @@ public static class ArgoxPplb
                 for (int col = 0; col < take; col++)
                 {
                     int idx = startIndex + offset + col;
-                    if (!Regex.IsMatch(ids[idx], @"\A(INT|NG)-(?:\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+                    if (!Regex.IsMatch(ids[idx], @"\A(INT|NG)-(?:(?:\d{2}[A-HJ-M]\d{2}|\d{6}-B\d{2,3})-)?[0-9]{4,}\z"))
                         throw new ArgumentException("ID label tidak valid: " + ids[idx]);
 
                     string[] matrix = matrices[idx];
@@ -122,38 +122,40 @@ public static class ArgoxPplb
 
     public static byte[] BuildTemplate(string imagePath, string[] ids, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
-        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap)
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap, double scale = 1.0)
     {
         return BuildTemplate(imagePath, ids, null, matrices, designWidth, designHeight,
             qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap,
-            0, ids != null ? ids.Length : 0);
+            0, ids != null ? ids.Length : 0, scale);
     }
 
     public static byte[] BuildTemplate(string imagePath, string[] ids, string[] captions, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
-        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap)
+        bool rotate, int columns, double columnGap, double leftMargin, double verticalGap, double scale = 1.0)
     {
         return BuildTemplate(imagePath, ids, captions, matrices, designWidth, designHeight,
             qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap,
-            0, ids != null ? ids.Length : 0);
+            0, ids != null ? ids.Length : 0, scale);
     }
 
     public static void SendTemplateBatched(string printer, string docPrefix, string imagePath,
         string[] ids, string[] captions, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
         bool rotate, int columns, double columnGap, double leftMargin, double verticalGap,
-        int rowsPerChunk, Action<int, int> onProgress)
+        int rowsPerChunk, Action<int, int> onProgress, double scale = 1.0)
     {
         if (ids == null || matrices == null || ids.Length == 0 || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
         foreach (string id in ids)
         {
-            if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+            if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-(?:\d{2}[A-HJ-M]\d{2}|\d{6}-B\d{2,3})-)?[0-9]{4,}\z"))
                 throw new ArgumentException("ID label box tidak valid: " + id);
         }
 
         if (rowsPerChunk < 1) rowsPerChunk = 25;
-        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));
+        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight), scale);
+        qrLeft = ScaledQrLeft(qrLeft, qrSize, designWidth, scale);
+        qrTop = ScaledQrTop(qrTop, designHeight, scale);
         int itemsPerChunk = rowsPerChunk * Math.Max(1, columns);
         int total = ids.Length;
         int chunkIndex = 0;
@@ -172,17 +174,19 @@ public static class ArgoxPplb
     private static byte[] BuildTemplate(string imagePath, string[] ids, string[] captions, string[][] matrices,
         double designWidth, double designHeight, double qrLeft, double qrTop, double qrSize,
         bool rotate, int columns, double columnGap, double leftMargin, double verticalGap,
-        int startIndex, int count)
+        int startIndex, int count, double scale)
     {
         if (ids == null || matrices == null || count <= 0 || startIndex + count > ids.Length || ids.Length != matrices.Length)
             throw new ArgumentException("Daftar label USB tidak lengkap.");
         for (int i = startIndex; i < startIndex + count; i++)
         {
-            if (!Regex.IsMatch(ids[i], @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+            if (!Regex.IsMatch(ids[i], @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-(?:\d{2}[A-HJ-M]\d{2}|\d{6}-B\d{2,3})-)?[0-9]{4,}\z"))
                 throw new ArgumentException("ID label box tidak valid: " + ids[i]);
         }
 
-        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight));
+        bool[,] design = LoadTemplate(imagePath, Dots(designWidth), Dots(designHeight), scale);
+        qrLeft = ScaledQrLeft(qrLeft, qrSize, designWidth, scale);
+        qrTop = ScaledQrTop(qrTop, designHeight, scale);
         return BuildTemplateFromDesign(design, captions, matrices,
             qrLeft, qrTop, qrSize, rotate, columns, columnGap, leftMargin, verticalGap, startIndex, count);
     }
@@ -264,7 +268,7 @@ public static class ArgoxPplb
     }
 
     public static byte[] BuildTestRow(string roll, string templateDir, double leftMarginMm, double verticalGapMm,
-        double qrOffsetXMm, double qrOffsetYMm)
+        double qrOffsetXMm, double qrOffsetYMm, double outerScale = 1.0)
     {
         string normalized = (roll ?? string.Empty).Trim().ToUpperInvariant();
         if (normalized == "NG") normalized = "INT";
@@ -296,8 +300,8 @@ public static class ArgoxPplb
 
         if (normalized == "INT")
         {
-            string[] ids = new string[] { "INT-261224-B01-0001", "INT-261224-B01-0002", "INT-261224-B01-0003", "INT-261224-B01-0004" };
-            string[] captions = new string[] { "261224-B01 \u2022 0001", "261224-B01 \u2022 0002", "261224-B01 \u2022 0003", "261224-B01 \u2022 0004" };
+            string[] ids = new string[] { "INT-26M30-0001", "INT-26M30-0002", "INT-26M30-0003", "INT-26M30-0004" };
+            string[] captions = new string[] { "26M30 \u2022 0001", "26M30 \u2022 0002", "26M30 \u2022 0003", "26M30 \u2022 0004" };
             string[][] mats = new string[][] { sampleMatrix, sampleMatrix, sampleMatrix, sampleMatrix };
             return Build(ids, captions, mats, 95.0, 20.0, 10.0, 3.0, verticalGapMm, leftMarginMm, 4);
         }
@@ -306,8 +310,8 @@ public static class ArgoxPplb
         {
             string img = Path.Combine(templateDir, "inner-3p.jpg");
             if (!File.Exists(img)) img = Path.Combine(templateDir, "inner-1p.jpg");
-            string[] ids = new string[] { "INNER-3P-261224-B01-0001" };
-            string[] captions = new string[] { "261224-B01 \u2022 0001" };
+            string[] ids = new string[] { "INNER-3P-26M30-0001" };
+            string[] captions = new string[] { "26M30 \u2022 0001" };
             string[][] mats = new string[][] { sampleMatrix };
             return BuildTemplate(img, ids, captions, mats, 75.0, 75.0,
                 6.0 + qrOffsetXMm, 58.6 + qrOffsetYMm, 11.8, false, 1, 0.0, leftMarginMm, verticalGapMm);
@@ -317,11 +321,11 @@ public static class ArgoxPplb
         {
             string img = Path.Combine(templateDir, "outer-3p.jpg");
             if (!File.Exists(img)) img = Path.Combine(templateDir, "outer-1p.jpg");
-            string[] ids = new string[] { "OUTER-3P-261224-B01-0001", "OUTER-3P-261224-B01-0002" };
-            string[] captions = new string[] { "261224-B01 \u2022 0001", "261224-B01 \u2022 0002" };
+            string[] ids = new string[] { "OUTER-3P-26M30-0001", "OUTER-3P-26M30-0002" };
+            string[] captions = new string[] { "26M30 \u2022 0001", "26M30 \u2022 0002" };
             string[][] mats = new string[][] { sampleMatrix, sampleMatrix };
             return BuildTemplate(img, ids, captions, mats, 130.0, 50.0,
-                66.0 + qrOffsetXMm, 37.5 + qrOffsetYMm, 8.6, true, 2, 5.0, leftMarginMm, verticalGapMm);
+                66.0 + qrOffsetXMm, 37.5 + qrOffsetYMm, 8.6, true, 2, 5.0, leftMarginMm, verticalGapMm, outerScale);
         }
 
         throw new ArgumentException("Jenis roll tes tidak dikenal: " + roll);
@@ -341,12 +345,25 @@ public static class ArgoxPplb
         Write(stream, "\nP1\n");
     }
 
+    /// <summary>Posisi QR saat desain dikecilkan di tengah stiker. Ukuran QR tidak ikut mengecil agar tetap mudah di-scan.</summary>
+    public static double ScaledQrLeft(double qrLeft, double qrSize, double designWidth, double scale)
+    {
+        return designWidth * (1 - scale) / 2 + (qrLeft + qrSize / 2) * scale - qrSize / 2;
+    }
+
+    public static double ScaledQrTop(double qrTop, double designHeight, double scale)
+    {
+        return designHeight * (1 - scale) / 2 + qrTop * scale;
+    }
+
     /// <summary>
     /// Skala JPG ke ukuran stiker (titik printer) dan ubah ke hitam-putih. Tanda merah pada
     /// template (kotak posisi QR) dianggap putih agar tidak ikut tercetak.
     /// </summary>
-    public static bool[,] LoadTemplate(string imagePath, int width, int height)
+    public static bool[,] LoadTemplate(string imagePath, int width, int height, double scale = 1.0)
     {
+        if (scale < 0.8 || scale > 1.0) throw new ArgumentException("Skala desain harus 80 sampai 100 persen.");
+        int drawW = (int)Math.Round(width * scale), drawH = (int)Math.Round(height * scale);
         var dark = new bool[height, width];
         using (var source = new Bitmap(imagePath))
         using (var scaled = new Bitmap(width, height))
@@ -355,7 +372,7 @@ public static class ArgoxPplb
             {
                 g.Clear(Color.White);
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(source, 0, 0, width, height);
+                g.DrawImage(source, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
             }
             var lum = new int[height, width];
             for (int y = 0; y < height; y++)

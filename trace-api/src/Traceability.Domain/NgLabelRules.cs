@@ -20,11 +20,13 @@ public static class StockLabelRules
     private static readonly Regex AnyLabelPattern =
         new(@"^(INT|NG|INNER|OUTER)[:\-](?:([1-9][0-9]?P)[:\-])?(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Format sekarang: INT:26M30:0001 (tahun + batch PLN). Stiker lama INT:261224:B01:0001 tetap diterima.
     private static readonly Regex DatedUnitLabelPattern =
-        new(@"^(INT|NG)[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(INT|NG)[:\-](\d{2}[A-HJ-M](?:0[1-9]|[12]\d|3[01])|\d{6}[:\-]B\d{2,3})[:\-](\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Format sekarang: INNER:1P:26M30:0001 (tahun + batch PLN). Stiker lama INNER:1P:261229:B51:0001 tetap diterima.
     private static readonly Regex DatedBoxLabelPattern =
-        new(@"^(INNER|OUTER)[:\-]([1-9][0-9]?P)[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(INNER|OUTER)[:\-]([1-9][0-9]?P)[:\-](\d{2}[A-HJ-M](?:0[1-9]|[12]\d|3[01])|\d{6}[:\-]B\d{2,3})[:\-](\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex PolePattern = new(@"^[1-9][0-9]?P$", RegexOptions.Compiled);
 
@@ -35,7 +37,7 @@ public static class StockLabelRules
         return PolePattern.IsMatch(candidate) ? candidate : null;
     }
 
-    /// <summary>Pole yang tertanam di payload INNER/OUTER (mis. INNER:3P:000001 atau INNER:3P:261224:B01:0001), atau string kosong.</summary>
+    /// <summary>Pole yang tertanam di payload INNER/OUTER (mis. INNER:3P:26M30:0001), atau string kosong.</summary>
     public static string PoleOf(string? payload)
     {
         if (!TryParse(payload, out var ns, out _, out _, out var canonical)) return string.Empty;
@@ -86,36 +88,22 @@ public static class StockLabelRules
             : $"LB-{canonical}-{Digits(firstSeq)}";
     }
 
-    public static string BuildDatedBatchId(string ns, string dateStamp6, string batchCode)
-    {
-        var canonical = RequireNamespace(ns);
-        return $"LB-{canonical}-{dateStamp6.Trim()}-{batchCode.Trim().ToUpperInvariant()}";
-    }
+    /// <summary>ID batch label, mis. LB-INT-26M30-0001 atau LB-INNER-1P-26M30-0001 (nomor pertama di batch itu).</summary>
+    public static string BuildDatedBatchId(string ns, string yearBatch, string pole, long firstSeq) =>
+        "LB-" + BuildDatedLabelId(ns, yearBatch, pole, firstSeq);
 
-    public static string BuildDatedLabelId(string ns, string dateStamp6, string batchCode, long batchSeq, string pole = "")
+    public static string BuildDatedLabelId(string ns, string yearBatch, string pole, long seq) =>
+        BuildDatedPayload(ns, yearBatch, pole, seq).Replace(':', '-');
+
+    /// <summary>Isi QR: INT:26M30:0001 (tanpa pole) atau INNER:1P:26M30:0001.</summary>
+    public static string BuildDatedPayload(string ns, string yearBatch, string pole, long seq)
     {
         var canonical = RequireNamespace(ns);
-        GuardSeq(batchSeq);
-        var seqText = BatchDigits(batchSeq);
-        var stamp = dateStamp6.Trim();
-        var batch = batchCode.Trim().ToUpperInvariant();
-        if (string.IsNullOrEmpty(pole)) return $"{canonical}-{stamp}-{batch}-{seqText}";
+        GuardSeq(seq);
+        if (canonical == Internal && string.IsNullOrEmpty(pole)) return $"{canonical}:{yearBatch}:{BatchDigits(seq)}";
         if (canonical is Internal or Ng || NormalizePole(pole) is not { } code)
             throw new ArgumentException($"Pole \"{pole}\" tidak berlaku untuk label {canonical}.", nameof(pole));
-        return $"{canonical}-{code}-{stamp}-{batch}-{seqText}";
-    }
-
-    public static string BuildDatedPayload(string ns, string dateStamp6, string batchCode, long batchSeq, string pole = "")
-    {
-        var canonical = RequireNamespace(ns);
-        GuardSeq(batchSeq);
-        var seqText = BatchDigits(batchSeq);
-        var stamp = dateStamp6.Trim();
-        var batch = batchCode.Trim().ToUpperInvariant();
-        if (string.IsNullOrEmpty(pole)) return $"{canonical}:{stamp}:{batch}:{seqText}";
-        if (canonical is Internal or Ng || NormalizePole(pole) is not { } code)
-            throw new ArgumentException($"Pole \"{pole}\" tidak berlaku untuk label {canonical}.", nameof(pole));
-        return $"{canonical}:{code}:{stamp}:{batch}:{seqText}";
+        return $"{canonical}:{code}:{yearBatch}:{BatchDigits(seq)}";
     }
 
     public static string FormatQrCaption(string? payloadOrId)
@@ -124,13 +112,13 @@ public static class StockLabelRules
         var datedBox = DatedBoxLabelPattern.Match(trimmed);
         if (datedBox.Success)
         {
-            return $"{datedBox.Groups[3].Value}-{datedBox.Groups[4].Value.ToUpperInvariant()} • {datedBox.Groups[5].Value}";
+            return $"{datedBox.Groups[3].Value.ToUpperInvariant().Replace(':', '-')} • {datedBox.Groups[4].Value}";
         }
 
         var datedUnit = DatedUnitLabelPattern.Match(trimmed);
         if (datedUnit.Success)
         {
-            return $"{datedUnit.Groups[2].Value}-{datedUnit.Groups[3].Value.ToUpperInvariant()} • {datedUnit.Groups[4].Value}";
+            return $"{datedUnit.Groups[2].Value.ToUpperInvariant().Replace(':', '-')} • {datedUnit.Groups[3].Value}";
         }
 
         return trimmed;
@@ -151,30 +139,28 @@ public static class StockLabelRules
         var trimmed = (raw ?? string.Empty).Trim();
         var datedBox = DatedBoxLabelPattern.Match(trimmed);
         if (datedBox.Success &&
-            long.TryParse(datedBox.Groups[5].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var boxSeq) &&
+            long.TryParse(datedBox.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var boxSeq) &&
             boxSeq is > 0 and <= NgLabelRules.MaxSeq)
         {
             ns = datedBox.Groups[1].Value.ToUpperInvariant();
             var pole = datedBox.Groups[2].Value.ToUpperInvariant();
-            var stamp = datedBox.Groups[3].Value;
-            var batch = datedBox.Groups[4].Value.ToUpperInvariant();
+            var stamp = datedBox.Groups[3].Value.ToUpperInvariant();
             seq = boxSeq;
-            labelId = $"{ns}-{pole}-{stamp}-{batch}-{datedBox.Groups[5].Value}";
-            payload = $"{ns}:{pole}:{stamp}:{batch}:{datedBox.Groups[5].Value}";
+            labelId = $"{ns}-{pole}-{stamp.Replace(':', '-')}-{datedBox.Groups[4].Value}";
+            payload = $"{ns}:{pole}:{stamp.Replace('-', ':')}:{datedBox.Groups[4].Value}";
             return true;
         }
 
         var datedUnit = DatedUnitLabelPattern.Match(trimmed);
         if (datedUnit.Success &&
-            long.TryParse(datedUnit.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var unitSeq) &&
+            long.TryParse(datedUnit.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var unitSeq) &&
             unitSeq is > 0 and <= NgLabelRules.MaxSeq)
         {
             ns = datedUnit.Groups[1].Value.ToUpperInvariant();
-            var stamp = datedUnit.Groups[2].Value;
-            var batch = datedUnit.Groups[3].Value.ToUpperInvariant();
+            var stamp = datedUnit.Groups[2].Value.ToUpperInvariant();
             seq = unitSeq;
-            labelId = $"{ns}-{stamp}-{batch}-{datedUnit.Groups[4].Value}";
-            payload = $"{ns}:{stamp}:{batch}:{datedUnit.Groups[4].Value}";
+            labelId = $"{ns}-{stamp.Replace(':', '-')}-{datedUnit.Groups[3].Value}";
+            payload = $"{ns}:{stamp.Replace('-', ':')}:{datedUnit.Groups[3].Value}";
             return true;
         }
 
@@ -241,10 +227,10 @@ public static class NgLabelRules
         new(@"^(INT|NG)-(\d{6,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex DatedPayloadPattern =
-        new(@"^(INT|NG):(\d{6}):(B\d{2,3}):(\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(INT|NG):(\d{2}[A-HJ-M](?:0[1-9]|[12]\d|3[01])|\d{6}:B\d{2,3}):(\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex DatedIdPattern =
-        new(@"^(INT|NG)-(\d{6})-(B\d{2,3})-(\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^(INT|NG)-(\d{2}[A-HJ-M](?:0[1-9]|[12]\d|3[01])|\d{6}-B\d{2,3})-(\d{4,})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public static string BuildLabelId(long seq) => StockLabelRules.BuildLabelId(Namespace, seq);
 
@@ -256,11 +242,11 @@ public static class NgLabelRules
         labelId = string.Empty;
         var trimmed = (raw ?? string.Empty).Trim();
         var dated = DatedPayloadPattern.Match(trimmed);
-        if (dated.Success && long.TryParse(dated.Groups[4].Value, NumberStyles.None,
+        if (dated.Success && long.TryParse(dated.Groups[3].Value, NumberStyles.None,
                 CultureInfo.InvariantCulture, out var datedSeq) && datedSeq is > 0 and <= MaxSeq)
         {
             seq = datedSeq;
-            labelId = $"{dated.Groups[1].Value.ToUpperInvariant()}-{dated.Groups[2].Value}-{dated.Groups[3].Value.ToUpperInvariant()}-{dated.Groups[4].Value}";
+            labelId = trimmed.ToUpperInvariant().Replace(':', '-');
             return true;
         }
 
@@ -281,7 +267,7 @@ public static class NgLabelRules
         seq = 0;
         var trimmed = (raw ?? string.Empty).Trim();
         var dated = DatedIdPattern.Match(trimmed);
-        if (dated.Success && long.TryParse(dated.Groups[4].Value, NumberStyles.None,
+        if (dated.Success && long.TryParse(dated.Groups[3].Value, NumberStyles.None,
                 CultureInfo.InvariantCulture, out var datedSeq) && datedSeq is > 0 and <= MaxSeq)
         {
             seq = datedSeq;

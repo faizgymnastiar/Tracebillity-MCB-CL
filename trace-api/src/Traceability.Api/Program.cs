@@ -89,7 +89,7 @@ if (!accountService.HasAnyAccount())
 }
 
 var configService = app.Services.GetRequiredService<IConfigService>();
-configService.LoadPersistedConfig(builder.Configuration["Trace:Ng:SerialPattern"]);
+configService.LoadPersistedConfig();
 var traceStore = app.Services.GetRequiredService<ITraceStore>();
 var masterProjection = app.Services.GetRequiredService<IMasterProjection>();
 lock (traceStore.Gate)

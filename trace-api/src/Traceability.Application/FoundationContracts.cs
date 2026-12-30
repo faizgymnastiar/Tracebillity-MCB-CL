@@ -301,12 +301,9 @@ public sealed class WorkOrderInput
     public string Client { get; set; } = string.Empty;
     public string ShippingReference { get; set; } = string.Empty;
     public int TargetQty { get; set; }
-    public string SerialPrefix { get; set; } = string.Empty;
+    /// <summary>Kosong = otomatis melanjutkan nomor terakhir untuk material dan tanggal yang sama.</summary>
     public string? StartSeqText { get; set; }
-    public long? StartSeq { get; set; }
-    public int? SeqDigits { get; set; }
     public string? ProductionDate { get; set; }
-    public string? BatchCode { get; set; }
 }
 
 public sealed class StartProductionInput
@@ -328,10 +325,20 @@ public sealed class ProductionOverviewDto
     public List<ProductionContextDto> ActiveSessions { get; set; } = new();
 }
 
+/// <summary>Batch dan nomor urut PLN berikutnya untuk satu material pada satu tanggal produksi.</summary>
+public sealed class NextSerialDto
+{
+    public string Date { get; set; } = string.Empty;
+    public string BatchCode { get; set; } = string.Empty;
+    public string SerialPrefix { get; set; } = string.Empty;
+    public long NextSeq { get; set; } = 1;
+}
+
 public interface IProductionSessionService
 {
     ProductionContextDto? GetCurrent(string accountId, string? preferredLineId = null, bool strictLine = false);
     ProductionOverviewDto GetOverview(CallerPrincipal caller);
+    NextSerialDto GetNextSerial(string? skuId, string? productionDate);
     ProductionContextDto SelectLine(CallerPrincipal caller, string lineId);
     ProductionContextDto Start(CallerPrincipal caller, StartProductionInput input);
     ProductionContextDto SetActiveWorkOrder(CallerPrincipal caller, string workOrderNumber, string? lineId = null);

@@ -316,7 +316,7 @@ export function StationScanWorkspace({
                     className="scan-input mono"
                     value={label}
                     onChange={(event) => setLabel(event.target.value.toUpperCase())}
-                    placeholder="SCAN QR INT:261224:B01:0001"
+                    placeholder="SCAN QR INT:26M30:0001"
                     autoComplete="off"
                     autoFocus
                     disabled={busy || !production}

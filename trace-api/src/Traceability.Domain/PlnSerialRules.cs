@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 
 namespace Traceability.Domain;
 
@@ -13,14 +12,15 @@ public static class PlnSerialRules
 {
     public const string VendorCode = "06220";
 
+    /// <summary>Nomor urut serial selalu 4 digit (0001-9999).</summary>
+    public const int SeqDigits = 4;
+    public const long MaxSeq = 9999;
+
     public const string DefaultSnPattern =
         @"^PLN0325000\d{4}06220\d{2}[A-HJ-M](?:0[1-9]|[12]\d|3[01])(?!0000)\d{4}$";
 
     private static readonly char[] MonthCodes =
         { 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M' };
-
-    private static readonly Regex BatchCodePattern =
-        new(@"^B(\d{2,3})$", RegexOptions.Compiled);
 
     /// <summary>
     /// Normalisasi kode material PLN: terima 11 digit ("03250000102"),
@@ -67,41 +67,15 @@ public static class PlnSerialRules
     public static string BuildPlnDateBatch(DateOnly date) =>
         $"{MonthLetter(date.Month)}{date.Day:D2}";
 
-    /// <summary>Stamp tanggal 6 digit YYMMDD untuk ID Internal &amp; Box (mis. 261224).</summary>
-    public static string BuildDateStamp6(DateOnly date) =>
-        date.ToString("yyMMdd", CultureInfo.InvariantCulture);
-
-    /// <summary>Normalisasi kode batch produksi ("1"/"01"/"B1"/"B01" → "B01").</summary>
-    public static string? NormalizeBatchCode(string? raw)
-    {
-        var text = (raw ?? string.Empty).Trim().ToUpperInvariant();
-        if (text.Length == 0) return null;
-
-        if (!text.StartsWith('B'))
-        {
-            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var num) || num is < 1 or > 999)
-            {
-                return null;
-            }
-            return num >= 100 ? $"B{num:D3}" : $"B{num:D2}";
-        }
-
-        var tail = text[1..];
-        if (!int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed is < 1 or > 999)
-        {
-            return null;
-        }
-
-        var normalized = parsed >= 100 ? $"B{parsed:D3}" : $"B{parsed:D2}";
-        return BatchCodePattern.IsMatch(normalized) ? normalized : null;
-    }
+    /// <summary>Tahun + batch pada ID internal dan stiker box, sama dengan yang ada di serial PLN (mis. 26M24).</summary>
+    public static string BuildYearBatch(DateOnly date) =>
+        (date.Year % 100).ToString("D2", CultureInfo.InvariantCulture) + BuildPlnDateBatch(date);
 
     /// <summary>Bangun prefix 24 karakter Serial Number PLN (tanpa 4 digit nomor urut).</summary>
     public static string BuildSerialPrefix(string plnCode11, DateOnly productionDate)
     {
         var code = NormalizePlnMaterialCode(plnCode11)
             ?? throw new ArgumentException("Kode material PLN tidak valid.", nameof(plnCode11));
-        var yy = (productionDate.Year % 100).ToString("D2", CultureInfo.InvariantCulture);
-        return $"PLN{code}{VendorCode}{yy}{BuildPlnDateBatch(productionDate)}";
+        return $"PLN{code}{VendorCode}{BuildYearBatch(productionDate)}";
     }
 }

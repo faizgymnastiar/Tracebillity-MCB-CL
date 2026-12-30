@@ -7,6 +7,7 @@ import {
   boxTemplateImage,
   formatLabelQrCaption,
   poleOfPayload,
+  qrPosition,
   rowWidth,
   stickerSize,
 } from '@/lib/boxLabelTemplates';
@@ -79,6 +80,7 @@ export default async function LabelPreviewPage({
   if (box) {
     const missingPole = visibleLabels.filter((item) => !poleOfPayload(item.payload));
     const sticker = stickerSize(box);
+    const qr = qrPosition(box);
     const pageWidth = rowWidth(box);
     const paperName = namespace === 'INNER' ? 'Trace Inner 75x75' : `Trace Outer ${pageWidth}x${sticker.height}`;
     const boxRows = Array.from({ length: Math.ceil(visibleLabels.length / box.columns) }, (_, index) =>
@@ -145,6 +147,7 @@ export default async function LabelPreviewPage({
                             className="box-label-template"
                             src={boxTemplateImage(namespace, pole)}
                             alt={`Template ${namespace} ${pole}`}
+                            style={{ transform: `scale(${box.designScale})` }}
                           />
                         )}
                         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -153,14 +156,14 @@ export default async function LabelPreviewPage({
                           src={qrSrc(item)}
                           alt={`QR ${item.payload}`}
                           style={{
-                            left: `${box.qrLeft}mm`, top: `${box.qrTop}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
+                            left: `${qr.left}mm`, top: `${qr.top}mm`, width: `${box.qrSize}mm`, height: `${box.qrSize}mm`,
                           }}
                         />
                         <span
                           className="box-label-caption"
                           style={{
-                            left: `${box.qrLeft + box.qrSize / 2}mm`,
-                            top: `${box.qrTop + box.qrSize + 0.3}mm`,
+                            left: `${qr.left + box.qrSize / 2}mm`,
+                            top: `${qr.top + box.qrSize + 0.3}mm`,
                           }}
                         >
                           {formatLabelQrCaption(item.payload, item.id)}
