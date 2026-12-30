@@ -23,9 +23,9 @@ public static class ArgoxPplb
         Match box = Regex.Match(trimmed, @"^(?:INNER|OUTER)[:\-][1-9][0-9]?P[:\-](\d{2}[A-HJ-M]\d{2}|\d{6}[:\-]B\d{2,3})[:\-](\d{4,})$");
         if (box.Success)
             return box.Groups[1].Value.Replace(':', '-') + " \u2022 " + box.Groups[2].Value;
-        Match unit = Regex.Match(trimmed, @"^(?:INT|NG)[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$");
+        Match unit = Regex.Match(trimmed, @"^(?:INT|NG)[:\-](\d{2}[A-HJ-M]\d{2}|\d{6}[:\-]B\d{2,3})[:\-](\d{4,})$");
         if (unit.Success)
-            return unit.Groups[1].Value + "-" + unit.Groups[2].Value + " \u2022 " + unit.Groups[3].Value;
+            return unit.Groups[1].Value.Replace(':', '-') + " \u2022 " + unit.Groups[2].Value;
         return idOrPayload;
     }
 
@@ -92,7 +92,7 @@ public static class ArgoxPplb
                 for (int col = 0; col < take; col++)
                 {
                     int idx = startIndex + offset + col;
-                    if (!Regex.IsMatch(ids[idx], @"\A(INT|NG)-(?:\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+                    if (!Regex.IsMatch(ids[idx], @"\A(INT|NG)-(?:(?:\d{2}[A-HJ-M]\d{2}|\d{6}-B\d{2,3})-)?[0-9]{4,}\z"))
                         throw new ArgumentException("ID label tidak valid: " + ids[idx]);
 
                     string[] matrix = matrices[idx];
@@ -300,8 +300,8 @@ public static class ArgoxPplb
 
         if (normalized == "INT")
         {
-            string[] ids = new string[] { "INT-261224-B01-0001", "INT-261224-B01-0002", "INT-261224-B01-0003", "INT-261224-B01-0004" };
-            string[] captions = new string[] { "261224-B01 \u2022 0001", "261224-B01 \u2022 0002", "261224-B01 \u2022 0003", "261224-B01 \u2022 0004" };
+            string[] ids = new string[] { "INT-26M30-0001", "INT-26M30-0002", "INT-26M30-0003", "INT-26M30-0004" };
+            string[] captions = new string[] { "26M30 \u2022 0001", "26M30 \u2022 0002", "26M30 \u2022 0003", "26M30 \u2022 0004" };
             string[][] mats = new string[][] { sampleMatrix, sampleMatrix, sampleMatrix, sampleMatrix };
             return Build(ids, captions, mats, 95.0, 20.0, 10.0, 3.0, verticalGapMm, leftMarginMm, 4);
         }
