@@ -170,10 +170,6 @@ export async function getPublicConfig(): Promise<PublicConfig> {
   }
 }
 
-export function getMasterLists(): Promise<MasterListsResponse> {
-  return getJson<MasterListsResponse>('/api/v1/master/lists');
-}
-
 export function getScanState(context?: OperatorContext | null): Promise<ScanSnapshot> {
   return getJson<ScanSnapshot>('/api/v1/traceability/scan-state', { context });
 }

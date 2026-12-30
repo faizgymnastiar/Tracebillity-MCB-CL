@@ -46,17 +46,17 @@ export function rowWidth(t: BoxLabelTemplate): number {
   return t.columns * stickerSize(t).width + (t.columns - 1) * t.columnGap;
 }
 
-/** Pole yang tertanam di payload (INNER:3P:000001 / INNER:3P:261224:B51:0001 → "3P"). */
+/** Pole yang tertanam di payload (INNER:3P:000001 / INNER:3P:26M30:0001 → "3P"). */
 export function poleOfPayload(payload: string): string {
   const match = /^(?:INNER|OUTER)[:-]([1-9][0-9]?P)[:-]/i.exec(payload.trim());
   return match ? match[1].toUpperCase() : '';
 }
 
-/** Teks ringkas batch & nomor urut di bawah QR (mis. "261224-B51 • 0001"). */
+/** Teks ringkas batch & nomor urut di bawah QR (mis. "26M30 • 0001"). */
 export function formatLabelQrCaption(payload: string, fallbackId: string): string {
   const trimmed = payload.trim().toUpperCase();
-  const box = /^(?:INNER|OUTER):[1-9][0-9]?P:(\d{6}):(B\d{2,3}):(\d{4,})$/.exec(trimmed);
-  if (box) return `${box[1]}-${box[2]} • ${box[3]}`;
+  const box = /^(?:INNER|OUTER):[1-9][0-9]?P:(\d{2}[A-HJ-M]\d{2}|\d{6}:B\d{2,3}):(\d{4,})$/.exec(trimmed);
+  if (box) return `${box[1].replace(':', '-')} • ${box[2]}`;
   if (/^NG:\d{6,}$/.test(trimmed)) return trimmed;
   return fallbackId;
 }

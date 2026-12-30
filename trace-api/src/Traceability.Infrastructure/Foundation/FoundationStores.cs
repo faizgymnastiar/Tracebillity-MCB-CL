@@ -649,14 +649,15 @@ public sealed class ProductionStore
             ("@excludeId", excludeSessionId), ("@number", number)) > 0;
     }
 
-    public bool BatchTakenOnDate(string productionDate, string batchCode)
+    /// <summary>Nomor urut terakhir yang sudah dialokasikan ke WO untuk prefix serial ini (0 bila belum ada).</summary>
+    public long LastAllocatedSeq(string serialPrefix)
     {
         using var connection = _db.OpenConnection();
         return Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM work_orders w " +
-            "WHERE w.production_date = @date AND upper(w.batch_code) = upper(@batch) " +
+            "SELECT COALESCE(MAX(w.start_seq + w.target_qty - 1), 0) FROM work_orders w " +
+            "WHERE upper(w.serial_prefix) = upper(@prefix) " +
             "AND (w.inner_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id));",
-            ("@date", productionDate), ("@batch", batchCode)) > 0;
+            ("@prefix", serialPrefix));
     }
 
     public bool HasOverlappingSerialRange(string serialPrefix, long startSeq, long endSeq)

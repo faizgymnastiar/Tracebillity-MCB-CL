@@ -8,7 +8,7 @@ Web 2 berjalan di samping Web 1 pada server yang sama. Container, basis data, vo
 | Folder server | `/opt/traceability-mcb` | `/opt/traceability-mcb-simple` |
 | Nama project Docker | `lelco-traceability` | `lelco-traceability-simple` |
 | Port | sesuai `.env` Web 1 | 8186 |
-| Batch PLN | B01 sampai B50 | mulai B51 |
+| Batch stiker box | `B01`, `B02`, ... | batch PLN: huruf bulan + tanggal, mis. `M30` |
 
 ## Sekali saja: siapkan folder di server
 
@@ -59,7 +59,7 @@ Gulungan 20x10 mm dipakai bersama: `INT` untuk Web 1 dan `NG` untuk Web 2.
 
 ## Aturan selama uji paralel
 
-- Serial PLN tidak dapat dicek silang karena basis datanya terpisah. Jangan memakai rentang serial yang sama di kedua web.
+- Serial PLN tidak dapat dicek silang karena basis datanya terpisah, dan Web 2 otomatis mulai dari 0001. Untuk material dan tanggal yang sama, isi Nomor Urut Awal yang berbeda di salah satu web.
 - Satu WO dikerjakan di satu web saja. Label dari Web 1 tidak dikenal di Web 2, begitu juga sebaliknya.
 
 ## Mematikan Web 2

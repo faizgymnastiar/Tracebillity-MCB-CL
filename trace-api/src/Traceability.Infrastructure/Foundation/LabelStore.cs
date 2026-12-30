@@ -133,38 +133,6 @@ public sealed class LabelStore
     // Batch & label
     // -----------------------------------------------------------------------
 
-    public bool BatchExistsForDate(string ns, string productionDate, string batchCode)
-    {
-        var canonical = CanonicalNamespace(ns);
-        using var connection = _db.OpenConnection();
-        return Sql.ScalarLong(connection,
-            "SELECT COUNT(1) FROM label_batches WHERE namespace = @ns AND production_date = @date AND batch_code = @batch;",
-            ("@ns", canonical), ("@date", productionDate), ("@batch", batchCode)) > 0;
-    }
-
-    public string NextSuggestedBatchCode(string productionDate)
-    {
-        using var connection = _db.OpenConnection();
-        var used = Sql.ReadList(connection,
-            "SELECT DISTINCT batch_code FROM (" +
-            "  SELECT w.batch_code FROM work_orders w WHERE w.production_date = @date AND w.batch_code <> '' " +
-            "  AND (w.inner_batch_id IS NOT NULL OR EXISTS (SELECT 1 FROM unit_ok_scans o WHERE o.wo_target_id = w.id)) " +
-            "  UNION ALL " +
-            "  SELECT batch_code FROM label_batches WHERE production_date = @date AND batch_code <> ''" +
-            ") t;",
-            reader => Sql.Text(reader, "batch_code"),
-            ("@date", productionDate))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        for (var i = PlnSerialRules.MinBatchNumber; i <= 999; i++)
-        {
-            var candidate = i >= 100 ? $"B{i:D3}" : $"B{i:D2}";
-            if (!used.Contains(candidate)) return candidate;
-        }
-
-        return "B999";
-    }
-
     public LabelAllocationResult Allocate(
         string ns,
         int quantity,
@@ -175,7 +143,6 @@ public sealed class LabelStore
         string actorName,
         string pole = "",
         string productionDate = "",
-        string batchCode = "",
         string? workOrderId = null,
         string workOrderNumber = "")
     {
@@ -198,11 +165,25 @@ public sealed class LabelStore
                 throw new SequenceReuseDetectedException(firstSeq, lastSeq);
             }
 
-            var hasDatedBatch = DateOnly.TryParseExact(productionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var parsedDate) && !string.IsNullOrWhiteSpace(batchCode);
-            var stamp6 = hasDatedBatch ? PlnSerialRules.BuildDateStamp6(parsedDate) : string.Empty;
-            var batchId = hasDatedBatch
-                ? StockLabelRules.BuildDatedBatchId(canonical, stamp6, batchCode)
+            // Label box bernomor per tanggal produksi: beberapa WO di tanggal yang sama berbagi batch PLN,
+            // jadi nomornya melanjutkan label sebelumnya. Baris sequence di atas sudah terkunci transaksi ini.
+            var isBox = productionDate.Length > 0;
+            var batchCode = string.Empty;
+            var yearBatch = string.Empty;
+            var boxFirstSeq = 0L;
+            if (isBox)
+            {
+                var date = DateOnly.ParseExact(productionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                batchCode = PlnSerialRules.BuildPlnDateBatch(date);
+                yearBatch = PlnSerialRules.BuildYearBatch(date);
+                boxFirstSeq = 1 + Sql.ScalarLong(connection,
+                    "SELECT COALESCE(SUM(quantity), 0) FROM label_batches WHERE namespace = @ns AND pole_code = @pole " +
+                    "AND production_date = @date AND batch_code = @batch;",
+                    ("@ns", canonical), ("@pole", pole), ("@date", productionDate), ("@batch", batchCode));
+            }
+
+            var batchId = isBox
+                ? StockLabelRules.BuildBoxBatchId(canonical, yearBatch, pole, boxFirstSeq)
                 : StockLabelRules.BuildBatchId(canonical, firstSeq);
 
             Sql.Execute(connection,
@@ -229,12 +210,11 @@ public sealed class LabelStore
                 {
                     var idx = offset + i;
                     var seq = firstSeq + idx;
-                    var batchSeq = idx + 1L;
-                    var labelId = hasDatedBatch
-                        ? StockLabelRules.BuildDatedLabelId(canonical, stamp6, batchCode, batchSeq, pole)
+                    var labelId = isBox
+                        ? StockLabelRules.BuildBoxLabelId(canonical, yearBatch, pole, boxFirstSeq + idx)
                         : StockLabelRules.BuildLabelId(canonical, seq);
-                    var payload = hasDatedBatch
-                        ? StockLabelRules.BuildDatedPayload(canonical, stamp6, batchCode, batchSeq, pole)
+                    var payload = isBox
+                        ? StockLabelRules.BuildBoxPayload(canonical, yearBatch, pole, boxFirstSeq + idx)
                         : StockLabelRules.BuildPayload(canonical, seq, pole);
 
                     values.Add($"(@id{i}, @seq{i}, @ns, @pay{i}, @bid, 'AVAILABLE', @now)");

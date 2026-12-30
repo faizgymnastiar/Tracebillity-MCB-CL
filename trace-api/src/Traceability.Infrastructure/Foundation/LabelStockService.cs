@@ -260,32 +260,18 @@ public sealed class LabelStockService : ILabelStockService
                 throw FoundationErrors.BadRequest("LABEL_POLE", $"Pole {pole} tidak aktif di Master Produksi.");
         }
 
-        // Label NG selalu bernomor NG:000001 (tanpa tanggal/batch) agar tulisan "NG" terbaca di stiker.
-        var isNg = canonical == StockLabelRules.Ng;
-        var productionDate = isNg ? string.Empty : (input.ProductionDate ?? string.Empty).Trim();
-        var batchCode = isNg || string.IsNullOrWhiteSpace(input.BatchCode)
-            ? string.Empty
-            : PlnSerialRules.NormalizeBatchCode(input.BatchCode)
-              ?? throw FoundationErrors.BadRequest("BATCH_CODE", PlnSerialRules.BatchCodeRuleText);
-
-        if (!string.IsNullOrWhiteSpace(productionDate) &&
-            !DateOnly.TryParseExact(productionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+        // Label NG selalu bernomor NG:000001. Label box selalu memakai batch PLN dari tanggal produksi (bawaan: hari ini).
+        var productionDate = string.Empty;
+        if (canonical != StockLabelRules.Ng)
         {
-            throw FoundationErrors.BadRequest("PRODUCTION_DATE", "Format tanggal produksi harus yyyy-MM-dd.");
-        }
-
-        if (productionDate.Length > 0 && batchCode.Length == 0)
-        {
-            batchCode = _store.NextSuggestedBatchCode(productionDate);
-        }
-        else if (productionDate.Length == 0 && batchCode.Length > 0)
-        {
-            productionDate = Wib.IsoDate();
+            productionDate = string.IsNullOrWhiteSpace(input.ProductionDate) ? Wib.IsoDate() : input.ProductionDate.Trim();
+            if (!DateOnly.TryParseExact(productionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+                throw FoundationErrors.BadRequest("PRODUCTION_DATE", "Format tanggal produksi harus yyyy-MM-dd.");
         }
 
         var note = TrimNote(input.Note);
         var requestHash = BuildRequestHash(
-            canonical + (pole.Length > 0 ? ":" + pole : "") + (productionDate.Length > 0 ? ":" + productionDate + ":" + batchCode : ""),
+            canonical + (pole.Length > 0 ? ":" + pole : "") + (productionDate.Length > 0 ? ":" + productionDate : ""),
             quantity,
             note);
 
@@ -296,7 +282,7 @@ public sealed class LabelStockService : ILabelStockService
         {
             allocation = _store.Allocate(canonical, quantity, note, idempotencyKey, requestHash,
                 caller.AccountId, DisplayActor(caller), pole,
-                productionDate, batchCode, input.WorkOrderId, (input.WorkOrderNumber ?? string.Empty).Trim());
+                productionDate, input.WorkOrderId, (input.WorkOrderNumber ?? string.Empty).Trim());
         }
         catch (SequenceReuseDetectedException exception)
         {

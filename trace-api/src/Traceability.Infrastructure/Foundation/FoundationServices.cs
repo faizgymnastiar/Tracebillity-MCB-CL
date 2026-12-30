@@ -635,19 +635,15 @@ public sealed class ProductionSessionService : IProductionSessionService
     private readonly ProductionStore _store;
     private readonly MasterCatalogStore _catalog;
     private readonly AccountStore _accounts;
-    private readonly IConfigService _config;
     private readonly ILabelStockService _labelStock;
-    private readonly LabelStore _labelStore;
 
     public ProductionSessionService(ProductionStore store, MasterCatalogStore catalog,
-        AccountStore accounts, IConfigService config, ILabelStockService labelStock, LabelStore labelStore)
+        AccountStore accounts, ILabelStockService labelStock)
     {
         _store = store;
         _catalog = catalog;
         _accounts = accounts;
-        _config = config;
         _labelStock = labelStock;
-        _labelStore = labelStore;
     }
 
     public ProductionContextDto? GetCurrent(string accountId, string? preferredLineId = null, bool strictLine = false)
@@ -764,10 +760,10 @@ public sealed class ProductionSessionService : IProductionSessionService
         };
 
         var workOrderNumbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var batchKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var serialRanges = new List<(string Prefix, long Start, long End)>();
         foreach (var draft in input.WorkOrders)
         {
-            var wo = NewWorkOrder(session.Id, draft, workOrderNumbers, batchKeys, sku.PlnCode);
+            var wo = NewWorkOrder(session.Id, draft, workOrderNumbers, serialRanges, sku.Code, sku.PlnCode);
             if (_store.ActiveWorkOrderNumberTakenElsewhere(session.Id, wo.Number))
             {
                 throw FoundationErrors.Conflict("WO_DUPLICATE",
@@ -803,6 +799,26 @@ public sealed class ProductionSessionService : IProductionSessionService
         return ToContext(session);
     }
 
+    public NextSerialDto GetNextSerial(string? skuId, string? productionDate)
+    {
+        var rawDate = string.IsNullOrWhiteSpace(productionDate) ? Wib.IsoDate() : productionDate.Trim();
+        if (!DateOnly.TryParseExact(rawDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date))
+        {
+            throw FoundationErrors.BadRequest("WO_PRODUCTION_DATE", "Tanggal produksi wajib format yyyy-MM-dd.");
+        }
+
+        var result = new NextSerialDto { Date = rawDate, BatchCode = PlnSerialRules.BuildPlnDateBatch(date) };
+        var plnCode = string.IsNullOrWhiteSpace(skuId) ? null : _catalog.FindSku(skuId.Trim())?.PlnCode;
+        if (PlnSerialRules.NormalizePlnMaterialCode(plnCode) is { } materialCode)
+        {
+            result.SerialPrefix = PlnSerialRules.BuildSerialPrefix(materialCode, date);
+            result.NextSeq = _store.LastAllocatedSeq(result.SerialPrefix) + 1;
+        }
+
+        return result;
+    }
+
     public ProductionContextDto SetActiveWorkOrder(CallerPrincipal caller, string workOrderNumber, string? lineId = null)
     {
         var session = RequireTargetSession(caller, lineId);
@@ -821,14 +837,9 @@ public sealed class ProductionSessionService : IProductionSessionService
         var innerCap = session.InnerCapacity > 0 ? session.InnerCapacity : 12;
         var outerCap = session.OuterCapacity > 0 ? session.OuterCapacity : 10;
         var poleCode = string.IsNullOrWhiteSpace(session.PoleCode) ? "1P" : session.PoleCode;
-        var existingBatches = session.WorkOrders
-            .Where(item => !string.IsNullOrWhiteSpace(item.ProductionDate) && !string.IsNullOrWhiteSpace(item.BatchCode))
-            .Select(item => $"{item.ProductionDate}|{item.BatchCode}")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         var workOrder = NewWorkOrder(session.Id, input,
             new HashSet<string>(session.WorkOrders.Select(item => item.Number), StringComparer.OrdinalIgnoreCase),
-            existingBatches, sku?.PlnCode ?? string.Empty);
+            new List<(string Prefix, long Start, long End)>(), session.SkuCode, sku?.PlnCode);
         if (_store.ActiveWorkOrderNumberTakenElsewhere(session.Id, workOrder.Number))
         {
             throw FoundationErrors.Conflict("WO_DUPLICATE",
@@ -877,7 +888,7 @@ public sealed class ProductionSessionService : IProductionSessionService
     }
 
     private WorkOrderRecord NewWorkOrder(string sessionId, WorkOrderInput input, HashSet<string> taken,
-        HashSet<string> batchKeys, string plnCode)
+        List<(string Prefix, long Start, long End)> serialRanges, string skuCode, string? plnCode)
     {
         var number = (input.Number ?? string.Empty).Trim().ToUpperInvariant();
         if (number.Length == 0)
@@ -910,56 +921,39 @@ public sealed class ProductionSessionService : IProductionSessionService
             throw FoundationErrors.BadRequest("WO_PRODUCTION_DATE", "Tanggal produksi wajib format yyyy-MM-dd.");
         }
 
-        var batchCode = string.IsNullOrWhiteSpace(input.BatchCode)
-            ? _labelStore.NextSuggestedBatchCode(rawDate)
-            : PlnSerialRules.NormalizeBatchCode(input.BatchCode)
-              ?? throw FoundationErrors.BadRequest("WO_BATCH_CODE", PlnSerialRules.BatchCodeRuleText);
-
-        var batchKey = $"{rawDate}|{batchCode}";
-        if (batchKeys.Contains(batchKey)
-            || _store.BatchTakenOnDate(rawDate, batchCode)
-            || _labelStore.BatchExistsForDate(StockLabelRules.Inner, rawDate, batchCode))
+        if (PlnSerialRules.NormalizePlnMaterialCode(plnCode) is not { } materialCode)
         {
-            throw FoundationErrors.Conflict("BATCH_DUPLICATE",
-                $"Batch {batchCode} pada tanggal {rawDate} sudah pernah digunakan. Pilih kode batch berikutnya.");
+            throw FoundationErrors.BadRequest("WO_PLN_CODE",
+                $"SKU \"{skuCode}\" belum punya kode material PLN. Isi dulu di Super Admin > Master Produksi.");
         }
 
-        var serialPrefix = (input.SerialPrefix ?? string.Empty).Trim().ToUpperInvariant();
-        if (!string.IsNullOrWhiteSpace(plnCode))
-        {
-            serialPrefix = PlnSerialRules.BuildSerialPrefix(plnCode, prodDate);
-        }
-
-        long startSeq;
-        int seqDigits;
-        var rawStart = string.IsNullOrWhiteSpace(input.StartSeqText) ? "0001" : input.StartSeqText;
-        if (!SerialSequenceRules.TryParseStartSeq(rawStart, out startSeq, out seqDigits, out var seqErr))
+        // Nomor urut dihitung per material + tanggal. serialRanges memuat WO lain dalam permintaan yang sama.
+        var serialPrefix = PlnSerialRules.BuildSerialPrefix(materialCode, prodDate);
+        var samePrefix = serialRanges.Where(item => item.Prefix == serialPrefix).ToList();
+        var startSeq = samePrefix.Select(item => item.End).Append(_store.LastAllocatedSeq(serialPrefix)).Max() + 1;
+        if (!string.IsNullOrWhiteSpace(input.StartSeqText)
+            && !SerialSequenceRules.TryParseStartSeq(input.StartSeqText, out startSeq, out _, out var seqErr))
         {
             throw FoundationErrors.BadRequest("WO_SERIAL_START", seqErr);
         }
 
-        var snPattern = _config.GetConfig().SnPattern?.Trim() ?? string.Empty;
-        if (serialPrefix.Length > 0 && snPattern.Length > 0)
+        var endSeq = startSeq + input.TargetQty - 1;
+        if (endSeq > PlnSerialRules.MaxSeq)
         {
-            var firstSn = SerialSequenceRules.FormatSerial(serialPrefix, startSeq, seqDigits);
-            var lastSn = SerialSequenceRules.FormatSerial(serialPrefix, startSeq + input.TargetQty - 1, seqDigits);
-            var regex = $@"\A(?:{snPattern})\z";
-            if (!System.Text.RegularExpressions.Regex.IsMatch(firstSn, regex)
-                || !System.Text.RegularExpressions.Regex.IsMatch(lastSn, regex))
-            {
-                throw FoundationErrors.BadRequest("WO_SERIAL_PATTERN",
-                    $"Rentang serial WO ({firstSn} s/d {lastSn}) tidak sesuai pola SN PLN aktif ({snPattern}).");
-            }
+            throw FoundationErrors.BadRequest("WO_SERIAL_LIMIT",
+                $"Nomor urut serial PLN hanya sampai {PlnSerialRules.MaxSeq} per material per tanggal. " +
+                $"WO {number} membutuhkan {startSeq}..{endSeq}. Kurangi target atau pakai tanggal produksi lain.");
         }
 
-        if (serialPrefix.Length > 0 && _store.HasOverlappingSerialRange(serialPrefix, startSeq, startSeq + input.TargetQty - 1))
+        if (samePrefix.Any(item => startSeq <= item.End && endSeq >= item.Start)
+            || _store.HasOverlappingSerialRange(serialPrefix, startSeq, endSeq))
         {
             throw FoundationErrors.Conflict("WO_SERIAL_OVERLAP",
-                $"Rentang serial {serialPrefix} #{startSeq}..#{startSeq + input.TargetQty - 1} bertabrakan dengan WO lain.");
+                $"Rentang serial {serialPrefix} #{startSeq}..#{endSeq} bertabrakan dengan WO lain.");
         }
 
+        serialRanges.Add((serialPrefix, startSeq, endSeq));
         taken.Add(number);
-        batchKeys.Add(batchKey);
         return new WorkOrderRecord
         {
             Id = Guid.NewGuid().ToString("N"),
@@ -970,9 +964,9 @@ public sealed class ProductionSessionService : IProductionSessionService
             TargetQty = input.TargetQty,
             SerialPrefix = serialPrefix,
             StartSeq = startSeq,
-            SeqDigits = seqDigits,
+            SeqDigits = PlnSerialRules.SeqDigits,
             ProductionDate = rawDate,
-            BatchCode = batchCode,
+            BatchCode = PlnSerialRules.BuildPlnDateBatch(prodDate),
             CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
         };
     }
@@ -986,7 +980,6 @@ public sealed class ProductionSessionService : IProductionSessionService
             Quantity = innerCount,
             Pole = poleCode,
             ProductionDate = wo.ProductionDate,
-            BatchCode = wo.BatchCode,
             WorkOrderId = wo.Id,
             WorkOrderNumber = wo.Number,
             Note = $"Auto WO {wo.Number} ({wo.ProductionDate} {wo.BatchCode})",
@@ -999,7 +992,6 @@ public sealed class ProductionSessionService : IProductionSessionService
             Quantity = outerCount,
             Pole = poleCode,
             ProductionDate = wo.ProductionDate,
-            BatchCode = wo.BatchCode,
             WorkOrderId = wo.Id,
             WorkOrderNumber = wo.Number,
             Note = $"Auto WO {wo.Number} ({wo.ProductionDate} {wo.BatchCode})",

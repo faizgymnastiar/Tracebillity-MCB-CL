@@ -21,6 +21,8 @@ import { cn } from '@/lib/cn';
 import { formatWibDateTime } from '@/lib/datetime';
 import { downloadTextFile } from '@/lib/download';
 import { formatNumber } from '@/lib/formatters';
+import { getIsoDate } from '@/lib/datetime';
+import { plnBatch } from '@/lib/plnBatch';
 import { scanInputProps } from '@/lib/scanInput';
 import { DataTable } from '@/components/ui/DataTable';
 import { Icon } from '@/components/ui/Icon';
@@ -90,14 +92,14 @@ const NAMESPACE_META: Record<LabelNamespace, NamespaceMeta> = {
     shortLabel: 'Inner',
     eyebrow: 'TRACEABILITY • STOK LABEL QR INNER BOX',
     subtitle: 'QR kemasan inner box terpisah (sinkron otomatis dengan Packing Inner)',
-    sampleId: 'INNER-000001',
-    samplePayload: 'INNER:1P:000001',
-    sampleBatch: 'LB-INNER-000001',
+    sampleId: 'INNER-1P-26M30-0001',
+    samplePayload: 'INNER:1P:26M30:0001',
+    sampleBatch: 'LB-INNER-1P-26M30-0001',
     boundColumnLabel: 'Terikat WO / Outer',
     boundKpiLabel: 'Terpakai Inner',
     boundKpiMeta: 'Terikat box pada Packing Inner',
     notePlaceholder: 'mis. stok label inner box, maks. 200 karakter',
-    regexHint: '^INNER:(1P|3P):\\d{6,}$',
+    regexHint: '^INNER:(1P|3P):YYBdd:\\d{4}$',
   },
   OUTER: {
     key: 'OUTER',
@@ -105,14 +107,14 @@ const NAMESPACE_META: Record<LabelNamespace, NamespaceMeta> = {
     shortLabel: 'Outer',
     eyebrow: 'TRACEABILITY • STOK LABEL QR OUTER BOX',
     subtitle: 'QR kemasan outer box terpisah (sinkron otomatis dengan Packing Outer)',
-    sampleId: 'OUTER-000001',
-    samplePayload: 'OUTER:1P:000001',
-    sampleBatch: 'LB-OUTER-000001',
+    sampleId: 'OUTER-1P-26M30-0001',
+    samplePayload: 'OUTER:1P:26M30:0001',
+    sampleBatch: 'LB-OUTER-1P-26M30-0001',
     boundColumnLabel: 'Terikat WO',
     boundKpiLabel: 'Terpakai Outer',
     boundKpiMeta: 'Terikat karton pada Packing Outer',
     notePlaceholder: 'mis. stok label outer box, maks. 200 karakter',
-    regexHint: '^OUTER:(1P|3P):\\d{6,}$',
+    regexHint: '^OUTER:(1P|3P):YYBdd:\\d{4}$',
   },
 };
 
@@ -191,8 +193,7 @@ export function LabelStockWorkspace({
   const [busy, setBusy] = useState(false);
 
   const [quantity, setQuantity] = useState('50');
-  const [productionDate, setProductionDate] = useState('');
-  const [batchCode, setBatchCode] = useState('');
+  const [productionDate, setProductionDate] = useState(getIsoDate);
   const [note, setNote] = useState('');
   const [pole, setPole] = useState<'1P' | '3P'>('1P');
   const [idempotencyKey, setIdempotencyKey] = useState(() => makeIdempotencyKey(`GEN-${initialNamespace}`));
@@ -365,7 +366,6 @@ export function LabelStockWorkspace({
           quantity: Number.parseInt(quantity, 10),
           ...(activeNs === 'NG' ? {} : { pole }),
           ...(activeNs !== 'NG' && productionDate ? { productionDate } : {}),
-          ...(activeNs !== 'NG' && batchCode.trim() ? { batchCode: batchCode.trim().toUpperCase() } : {}),
           note,
           idempotencyKey,
         }),
@@ -540,7 +540,7 @@ export function LabelStockWorkspace({
       if (!response.ok) throw new Error(await readError(response, 'Status USB gagal dimuat.'));
       const { state } = (await response.json()) as { state: string };
       const messages: Record<string, string> = {
-        PENDING: 'Job belum dikirim. Jalankan komponen cetak Windows menggunakan ID job.',
+        PENDING: 'Menunggu diambil aplikasi Argox Auto-Print. Pastikan aplikasinya terhubung dan gulungan yang sesuai aktif.',
         CLAIMED: 'Job sudah diambil. Periksa antrean Windows sebelum membuat job cetak ulang.',
         SPOOLED: 'Job diterima spooler. Cocokkan hasil cetak fisik sebelum konfirmasi.',
         FAILED: 'Job gagal. Periksa antrean dan driver printer.',
@@ -935,8 +935,8 @@ export function LabelStockWorkspace({
                         setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`));
                       }}
                     >
-                      <option value="1P">1 Pole — {activeNs}:1P:000001</option>
-                      <option value="3P">3 Pole — {activeNs}:3P:000001</option>
+                      <option value="1P">1 Pole</option>
+                      <option value="3P">3 Pole</option>
                     </select>
                     <span className="helper">
                       Pole tertanam di isi QR; Packing menolak QR pole yang tidak sesuai sesi produksi.
@@ -958,15 +958,18 @@ export function LabelStockWorkspace({
                     required
                   />
                   <span className="helper">
-                    Wajib lebih dari 0; batas per permintaan mengikuti Trace:Labels:MaxPerRequest.
+                    {activeNs === 'NG'
+                      ? 'Pakai kelipatan 4 karena satu baris gulungan berisi 4 stiker.'
+                      : 'Label untuk WO sudah dibuat otomatis. Isi di sini hanya untuk stok tambahan.'}
                   </span>
                 </label>
                 {activeNs !== 'NG' ? (
                 <>
                 <label>
-                  Tanggal Produksi (opsional)
+                  Tanggal produksi
                   <input
                     type="date"
+                    required
                     value={productionDate}
                     onChange={(event) => {
                       setProductionDate(event.target.value);
@@ -975,16 +978,9 @@ export function LabelStockWorkspace({
                   />
                 </label>
                 <label>
-                  Kode Batch (opsional)
-                  <input
-                    className="mono"
-                    value={batchCode}
-                    onChange={(event) => {
-                      setBatchCode(event.target.value.toUpperCase());
-                      setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`));
-                    }}
-                    placeholder="B51 (otomatis jika kosong)"
-                  />
+                  Batch PLN (otomatis)
+                  <input className="mono" value={plnBatch(productionDate)} readOnly tabIndex={-1} />
+                  <span className="helper">Huruf bulan + tanggal produksi. Nomor urut melanjutkan label terakhir di batch ini.</span>
                 </label>
                 </>
                 ) : null}
@@ -996,28 +992,9 @@ export function LabelStockWorkspace({
                     placeholder={nsMeta.notePlaceholder}
                   />
                 </label>
-                <label style={{ gridColumn: '1 / -1' }}>
-                  Kunci idempotensi
-                  <input
-                    className="mono"
-                    value={idempotencyKey}
-                    onChange={(event) => setIdempotencyKey(event.target.value)}
-                    required
-                  />
-                  <span className="helper">
-                    Kunci yang sama + isi yang sama mengembalikan batch yang sama tanpa menerbitkan batch ganda.
-                  </span>
-                </label>
                 <div className="form-actions" style={{ gridColumn: '1 / -1' }}>
                   <button type="submit" className="btn-primary" disabled={busy || !canManage}>
                     <Icon name="check" size={14} /> Generate batch {nsMeta.shortLabel}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIdempotencyKey(makeIdempotencyKey(`GEN-${activeNs}`))}
-                    disabled={busy}
-                  >
-                    Kunci baru
                   </button>
                 </div>
               </form>
@@ -1050,8 +1027,7 @@ export function LabelStockWorkspace({
                       <tr>
                         <th>Rentang ID</th>
                         <td className="mono">
-                          {generated.batch.namespace}-{String(generated.batch.firstSeq).padStart(6, '0')} …{' '}
-                          {generated.batch.namespace}-{String(generated.batch.lastSeq).padStart(6, '0')}
+                          {generated.labels[0]?.id ?? '—'} … {generated.labels[generated.labels.length - 1]?.id ?? '—'}
                         </td>
                       </tr>
                       <tr>
@@ -1077,7 +1053,7 @@ export function LabelStockWorkspace({
             ) : null}
           </div>
 
-          <div className="stack">
+          {sequence.consistent ? null : <div className="stack">
             <Panel
               title={`Proteksi sequence ${activeNs} saat pemulihan backup`}
               actions={
@@ -1149,7 +1125,7 @@ export function LabelStockWorkspace({
                 </div>
               </form>
             </Panel>
-          </div>
+          </div>}
         </section>
       ) : null}
 

@@ -31,7 +31,7 @@ export default async function SuperAdminPage() {
     >
       {online ? (
         admin
-          ? <SuperAdminWorkspace initialConfig={config} admin={admin} canManageAccounts={canManageAccounts} profileName={profile.fullName} />
+          ? <SuperAdminWorkspace canManageAccounts={canManageAccounts} />
           : <AccountsPanel />
       ) : (
         <ApiOfflineNotice origin={TRACE_API_ORIGIN} />

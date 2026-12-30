@@ -111,7 +111,6 @@ public sealed class GenerateBatchInput
     /// <summary>Wajib untuk INNER/OUTER (1P, 3P, ...) — ikut tertanam di payload QR.</summary>
     public string Pole { get; set; } = string.Empty;
     public string? ProductionDate { get; set; }
-    public string? BatchCode { get; set; }
     public string? WorkOrderId { get; set; }
     public string? WorkOrderNumber { get; set; }
     public string Note { get; set; } = string.Empty;

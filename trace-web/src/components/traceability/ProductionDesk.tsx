@@ -4,9 +4,9 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { MasterCatalog, ProductionContext, ProductionOverview, WorkOrderInfo } from '@/types';
 import { cn } from '@/lib/cn';
-import { MIN_BATCH_CODE } from '@/lib/site';
 import { getIsoDate } from '@/lib/datetime';
 import { formatNumber } from '@/lib/formatters';
+import { plnBatch } from '@/lib/plnBatch';
 import { Icon } from '@/components/ui/Icon';
 import { EmptyState, Panel, StatusBadge } from '@/components/ui/SharedUi';
 
@@ -17,11 +17,11 @@ interface WoDraft {
   shippingReference: string;
   targetQty: string;
   productionDate: string;
-  batchCode: string;
+  /** Kosong = otomatis melanjutkan nomor terakhir. */
   startSeqText: string;
 }
 
-const MONTH_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M'];
+const SEQ_DIGITS = 4;
 
 interface UsbQueueJob {
   jobId: string;
@@ -41,7 +41,7 @@ interface UsbQueueResponse {
   jobs: UsbQueueJob[];
 }
 
-function emptyDraft(key: number, targetQty = '1950', productionDate = getIsoDate(), batchCode = MIN_BATCH_CODE): WoDraft {
+function emptyDraft(key: number, targetQty = '1950', productionDate = getIsoDate()): WoDraft {
   return {
     key,
     number: '',
@@ -49,18 +49,13 @@ function emptyDraft(key: number, targetQty = '1950', productionDate = getIsoDate
     shippingReference: '',
     targetQty,
     productionDate,
-    batchCode,
-    startSeqText: '0001',
+    startSeqText: '',
   };
 }
 
 function buildPlnPrefixPreview(plnCode: string | null | undefined, productionDate: string): string {
-  if (!plnCode || !/^\d{4}-\d{2}-\d{2}$/.test(productionDate)) return '';
-  const [yyyy, mm, dd] = productionDate.split('-');
-  const monthIdx = Number.parseInt(mm, 10) - 1;
-  const letter = MONTH_LETTERS[monthIdx] ?? '';
-  if (!letter) return '';
-  return `PLN${plnCode}06220${yyyy.slice(-2)}${letter}${dd}`;
+  const batch = plnBatch(productionDate);
+  return plnCode && batch ? `PLN${plnCode}06220${productionDate.slice(2, 4)}${batch}` : '';
 }
 
 function toInput(draft: WoDraft) {
@@ -70,9 +65,7 @@ function toInput(draft: WoDraft) {
     shippingReference: draft.shippingReference.trim(),
     targetQty: Number.parseInt(draft.targetQty, 10) || 0,
     productionDate: draft.productionDate.trim(),
-    batchCode: draft.batchCode.trim().toUpperCase(),
-    serialPrefix: '',
-    startSeqText: draft.startSeqText.trim() || '0001',
+    startSeqText: draft.startSeqText.trim(),
   };
 }
 
@@ -90,6 +83,10 @@ const FLOOR_HAK = [
 function formatSeqPreview(seq: number, digits: number): string {
   const num = String(seq);
   return num.length >= digits ? num : num.padStart(digits, '0');
+}
+
+function formatStart(seq: number | null): string {
+  return seq === null ? 'otomatis' : `${formatSeqPreview(seq, SEQ_DIGITS)} (otomatis)`;
 }
 
 function formatSnPreview(prefix: string, seq: number, digits: number): string {
@@ -200,20 +197,46 @@ export function ProductionDesk() {
     [skuChoices, skuId],
   );
 
-  const fetchNextBatchCode = useCallback(async (date: string): Promise<string> => {
-    try {
-      const response = await fetch(`/api/v1/production/next-batch?date=${encodeURIComponent(date)}`, {
-        cache: 'no-store',
-      });
-      if (response.ok) {
-        const data = (await response.json()) as { batchCode?: string };
-        return data.batchCode ?? MIN_BATCH_CODE;
+  const [nextSeqs, setNextSeqs] = useState<Record<string, number>>({});
+  const formSkuId = modalOpen ? selectedSku?.id ?? '' : catalog?.skus.find((item) => item.code === production?.skuCode)?.id ?? '';
+  const formDates = (modalOpen ? drafts.map((item) => item.productionDate) : [addDraft.productionDate]).join(',');
+  const formOpen = modalOpen || addWoOpen;
+
+  // Ambil nomor urut serial berikutnya dari server untuk setiap tanggal produksi di formulir.
+  useEffect(() => {
+    if (!formOpen || !formSkuId) return undefined;
+    let active = true;
+    const dates = [...new Set(formDates.split(','))].filter((date) => plnBatch(date));
+    void Promise.all(dates.map(async (date) => {
+      const query = new URLSearchParams({ skuId: formSkuId, date });
+      const response = await fetch(`/api/v1/production/next-serial?${query}`, { cache: 'no-store' });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { nextSeq?: number };
+      return [`${formSkuId}|${date}`, data.nextSeq ?? 1] as const;
+    })).then((entries) => {
+      const found = entries.filter((entry) => entry !== null);
+      if (active) setNextSeqs((current) => ({ ...current, ...Object.fromEntries(found) }));
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [formOpen, formSkuId, formDates]);
+
+  /** Nomor urut awal tiap baris WO; baris kosong melanjutkan nomor tertinggi pada tanggal yang sama. Null = belum diketahui. */
+  const startNumbers = (rows: WoDraft[]): Array<number | null> => {
+    const lastByDate = new Map<string, number>();
+    return rows.map((row) => {
+      const fromServer = nextSeqs[`${formSkuId}|${row.productionDate}`];
+      const last = lastByDate.get(row.productionDate) ?? (fromServer === undefined ? null : fromServer - 1);
+      const typed = Number.parseInt(row.startSeqText, 10);
+      const start = row.startSeqText.trim() ? (typed > 0 ? typed : null) : last === null ? null : last + 1;
+      if (start !== null) {
+        const end = start + (Number.parseInt(row.targetQty, 10) || 0) - 1;
+        lastByDate.set(row.productionDate, Math.max(last ?? 0, end));
       }
-    } catch {
-      // Abaikan kegagalan preview batch.
-    }
-    return MIN_BATCH_CODE;
-  }, []);
+      return start;
+    });
+  };
 
   const openModal = (): void => {
     setError('');
@@ -226,14 +249,11 @@ export function ProductionDesk() {
       ? (catalog?.skus ?? []).filter((s) => s.poleId === defaultPole.id)
       : (catalog?.skus ?? []);
     setSkuId(matchingSkus[0]?.id ?? '');
-    const today = getIsoDate();
     const defaultTarget = defaultPole?.code === '3P' ? '1950' : String((defaultPole?.innerCapacity ?? 12) * 10);
-    setDrafts([emptyDraft(0, defaultTarget, today, MIN_BATCH_CODE)]);
+    setNextSeqs({});
+    setDrafts([emptyDraft(0, defaultTarget)]);
     setActiveKey(0);
     setModalOpen(true);
-    void fetchNextBatchCode(today).then((code) => {
-      setDrafts((items) => items.map((item, idx) => (idx === 0 ? { ...item, batchCode: code } : item)));
-    });
   };
 
   const updateDraft = (key: number, patch: Partial<WoDraft>): void => {
@@ -250,8 +270,8 @@ export function ProductionDesk() {
       setError('Target pcs setiap WO harus antara 1 sampai 9.999.');
       return;
     }
-    if (workOrders.some((item) => !/^\d{1,12}$/.test(item.startSeqText) || Number.parseInt(item.startSeqText, 10) < 1)) {
-      setError('Running Number Awal wajib diisi angka 1–12 digit (>= 1, contoh: 0001).');
+    if (workOrders.some((item) => item.startSeqText !== '' && !/^(?!0+$)\d{1,4}$/.test(item.startSeqText))) {
+      setError('Nomor urut awal harus 0001 sampai 9999, atau kosongkan agar otomatis.');
       return;
     }
     const activeNumber = toInput(drafts.find((item) => item.key === activeKey) ?? drafts[0]);
@@ -338,8 +358,8 @@ export function ProductionDesk() {
       setError('WO baru butuh nomor, klien, dan target pcs antara 1–9.999.');
       return;
     }
-    if (!/^\d{1,12}$/.test(input.startSeqText) || Number.parseInt(input.startSeqText, 10) < 1) {
-      setError('Running Number Awal wajib diisi angka 1–12 digit (>= 1, contoh: 0001).');
+    if (input.startSeqText !== '' && !/^(?!0+$)\d{1,4}$/.test(input.startSeqText)) {
+      setError('Nomor urut awal harus 0001 sampai 9999, atau kosongkan agar otomatis.');
       return;
     }
     setBusy(true);
@@ -356,7 +376,7 @@ export function ProductionDesk() {
         return;
       }
       setProduction((await response.json()) as ProductionContext);
-      setAddDraft(emptyDraft(0, String(production?.targetQty ?? 1950), getIsoDate(), MIN_BATCH_CODE));
+      setAddDraft(emptyDraft(0, String(production?.targetQty ?? 1950)));
       setAddWoOpen(false);
       setNotice(`WO ${input.number} ditambahkan & label Inner dan Outer otomatis di-generate.`);
     } finally {
@@ -524,15 +544,6 @@ export function ProductionDesk() {
                   onClick={() => {
                     setAddWoOpen((open) => !open);
                     setError('');
-                    const today = getIsoDate();
-                    void fetchNextBatchCode(today).then((code) => {
-                      setAddDraft((prev) => ({
-                        ...prev,
-                        targetQty: prev.targetQty || (production.poleCode === '3P' ? '1950' : String((production.innerCapacity ?? 12) * 10)),
-                        productionDate: prev.productionDate || today,
-                        batchCode: code,
-                      }));
-                    });
                   }}
                 >
                   <b aria-hidden="true">+</b> Tambah WO
@@ -559,10 +570,8 @@ export function ProductionDesk() {
                     onChange={(event) => setAddDraft({ ...addDraft, productionDate: event.target.value })} />
                 </label>
                 <label className="login-field">
-                  <span className="login-label">Kode Batch</span>
-                  <input className="login-input mono" value={addDraft.batchCode}
-                    onChange={(event) => setAddDraft({ ...addDraft, batchCode: event.target.value.toUpperCase() })}
-                    placeholder={MIN_BATCH_CODE} />
+                  <span className="login-label">Batch PLN (otomatis)</span>
+                  <input className="login-input mono" value={plnBatch(addDraft.productionDate)} readOnly tabIndex={-1} />
                 </label>
                 <label className="login-field">
                   <span className="login-label">Target Pcs</span>
@@ -576,12 +585,12 @@ export function ProductionDesk() {
                   />
                 </label>
                 <label className="login-field">
-                  <span className="login-label">Running Number Awal</span>
+                  <span className="login-label">Nomor Urut Awal</span>
                   <input
                     className="login-input mono"
                     value={addDraft.startSeqText}
                     onChange={(event) => setAddDraft({ ...addDraft, startSeqText: event.target.value })}
-                    placeholder="0001"
+                    placeholder={formatStart(startNumbers([addDraft])[0])}
                   />
                 </label>
                 <div style={{ gridColumn: '1 / -1' }}>
@@ -802,12 +811,12 @@ export function ProductionDesk() {
                 <div className="eyebrow" style={{ marginTop: 14 }}>WORK ORDER HARI INI</div>
                 <p className="helper" style={{ margin: '4px 0 8px' }}>
                   Web 2 tidak bisa mengecek serial Web 1. Jika SKU dan tanggalnya sama tetapi produknya berbeda,
-                  pakai Running Number Awal yang berbeda agar serial PLN tidak kembar.
+                  isi Nomor Urut Awal yang berbeda agar serial PLN tidak kembar.
                 </p>
-                {drafts.map((draft) => {
+                {drafts.map((draft, index) => {
                   const qtyNum = Number.parseInt(draft.targetQty, 10) || 0;
-                  const startNum = Number.parseInt(draft.startSeqText, 10) || 0;
-                  const digits = draft.startSeqText.trim().length || 4;
+                  const startNum = startNumbers(drafts)[index];
+                  const lastNum = startNum === null ? 0 : startNum + qtyNum - 1;
                   const innerBoxes = qtyNum > 0 ? Math.ceil(qtyNum / modalInnerCap) : 0;
                   const outerBoxes = innerBoxes > 0 ? Math.ceil(innerBoxes / modalOuterCap) : 0;
                   const remInner = qtyNum % modalInnerCap;
@@ -832,10 +841,8 @@ export function ProductionDesk() {
                         onChange={(event) => updateDraft(draft.key, { productionDate: event.target.value })} />
                     </label>
                     <label className="login-field">
-                      <span className="login-label">Kode Batch</span>
-                      <input className="login-input mono" value={draft.batchCode}
-                        onChange={(event) => updateDraft(draft.key, { batchCode: event.target.value.toUpperCase() })}
-                        placeholder={MIN_BATCH_CODE} />
+                      <span className="login-label">Batch PLN (otomatis)</span>
+                      <input className="login-input mono" value={plnBatch(draft.productionDate)} readOnly tabIndex={-1} />
                     </label>
                     <label className="login-field">
                       <span className="login-label">Target Pcs</span>
@@ -843,23 +850,25 @@ export function ProductionDesk() {
                         onChange={(event) => updateDraft(draft.key, { targetQty: event.target.value })} />
                     </label>
                     <label className="login-field">
-                      <span className="login-label">Running Number Awal</span>
+                      <span className="login-label">Nomor Urut Awal</span>
                       <input className="login-input mono" value={draft.startSeqText}
                         onChange={(event) => updateDraft(draft.key, { startSeqText: event.target.value })}
-                        placeholder="0001" />
+                        placeholder={formatStart(startNum)} />
                     </label>
-                    {innerBoxes > 0 && startNum > 0 ? (
+                    {innerBoxes > 0 ? (
                       <div className="helper" style={{ gridColumn: '1 / -1' }}>
                         Otomatis generate: <b>{formatNumber(innerBoxes)}</b> Inner Box{' '}
                         ({modalInnerCap}/box{remInner > 0 ? `, box akhir ${remInner} pcs` : ''}) •{' '}
                         <b>{formatNumber(outerBoxes)}</b> Outer Box ({modalOuterCap}/outer{remOuter > 0 ? `, outer akhir ${remOuter} inner` : ''}).
-                        {prefixPreview ? (
+                        {prefixPreview && startNum !== null ? (
                           <>
                             <br />
-                            SN PLN: <span className="mono">{formatSnPreview(prefixPreview, startNum, digits)}</span> s/d{' '}
-                            <span className="mono">{formatSnPreview(prefixPreview, startNum + qtyNum - 1, digits)}</span>
+                            SN PLN: <span className="mono">{formatSnPreview(prefixPreview, startNum, SEQ_DIGITS)}</span> s/d{' '}
+                            <span className="mono">{formatSnPreview(prefixPreview, lastNum, SEQ_DIGITS)}</span>
+                            {lastNum > 9999 ? <b> Nomor urut melewati 9999. Kurangi target atau ganti tanggal produksi.</b> : null}
                           </>
                         ) : null}
+                        {!prefixPreview ? <><br /><b>SKU ini belum punya kode material PLN. Isi dulu di Master produksi.</b></> : null}
                       </div>
                     ) : null}
                     <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 12, alignItems: 'center' }}>
@@ -884,21 +893,7 @@ export function ProductionDesk() {
                   onClick={() => {
                     const key = Math.max(...drafts.map((item) => item.key)) + 1;
                     const last = drafts[drafts.length - 1];
-                    const nextNum = Number.parseInt(last?.batchCode.replace(/^B/i, '') ?? '51', 10);
-                    const nextBatch = Number.isFinite(nextNum) && nextNum >= 51
-                      ? `B${String(nextNum + 1).padStart(2, '0')}`
-                      : 'B52';
-                    const prevStart = Number.parseInt(last?.startSeqText ?? '1', 10) || 1;
-                    const prevQty = Number.parseInt(last?.targetQty ?? '0', 10) || 0;
-                    const digits = Math.max(4, (last?.startSeqText ?? '0001').trim().length);
-                    const nextStart = String(prevStart + prevQty).padStart(digits, '0');
-                    setDrafts((items) => [
-                      ...items,
-                      {
-                        ...emptyDraft(key, last?.targetQty ?? '1950', last?.productionDate ?? getIsoDate(), nextBatch),
-                        startSeqText: nextStart,
-                      },
-                    ]);
+                    setDrafts((items) => [...items, emptyDraft(key, last?.targetQty, last?.productionDate)]);
                   }}>
                   <b aria-hidden="true" style={{ marginRight: 6 }}>+</b> Tambah WO
                 </button>

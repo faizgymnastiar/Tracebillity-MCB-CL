@@ -55,6 +55,8 @@ Yang tetap mengikuti versi terbaru, karena menyatu dengan generate per WO:
 
 ## 4. Label dan penomoran
 
+> **Diganti 2026-12-30:** batch mengikuti Panduan Nomer Serial R01, yaitu huruf bulan + tanggal (mis. `M30`), untuk serial PLN dan stiker box. Format stiker box sekarang `INNER:1P:26M30:0001`. Aturan B51 di bawah tidak berlaku lagi, tetapi stiker lamanya tetap bisa di-scan. Pengaturan brand, teks UI, format kode, printer, dan export dihapus dari Super Admin.
+
 | Label | Dibuat | Isi QR | Tulisan pada stiker |
 |---|---|---|---|
 | NG | Manual dari menu Generate ID | `NG:000001` | `NG:000001` |

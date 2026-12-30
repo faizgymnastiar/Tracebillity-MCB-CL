@@ -20,9 +20,9 @@ public static class ArgoxPplb
     {
         if (string.IsNullOrEmpty(idOrPayload)) return string.Empty;
         string trimmed = idOrPayload.Trim().ToUpperInvariant();
-        Match box = Regex.Match(trimmed, @"^(?:INNER|OUTER)[:\-][1-9][0-9]?P[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$");
+        Match box = Regex.Match(trimmed, @"^(?:INNER|OUTER)[:\-][1-9][0-9]?P[:\-](\d{2}[A-HJ-M]\d{2}|\d{6}[:\-]B\d{2,3})[:\-](\d{4,})$");
         if (box.Success)
-            return box.Groups[1].Value + "-" + box.Groups[2].Value + " \u2022 " + box.Groups[3].Value;
+            return box.Groups[1].Value.Replace(':', '-') + " \u2022 " + box.Groups[2].Value;
         Match unit = Regex.Match(trimmed, @"^(?:INT|NG)[:\-](\d{6})[:\-](B\d{2,3})[:\-](\d{4,})$");
         if (unit.Success)
             return unit.Groups[1].Value + "-" + unit.Groups[2].Value + " \u2022 " + unit.Groups[3].Value;
@@ -148,7 +148,7 @@ public static class ArgoxPplb
             throw new ArgumentException("Daftar label USB tidak lengkap.");
         foreach (string id in ids)
         {
-            if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+            if (!Regex.IsMatch(id, @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-(?:\d{2}[A-HJ-M]\d{2}|\d{6}-B\d{2,3})-)?[0-9]{4,}\z"))
                 throw new ArgumentException("ID label box tidak valid: " + id);
         }
 
@@ -180,7 +180,7 @@ public static class ArgoxPplb
             throw new ArgumentException("Daftar label USB tidak lengkap.");
         for (int i = startIndex; i < startIndex + count; i++)
         {
-            if (!Regex.IsMatch(ids[i], @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-\d{6}-B\d{2,3}-)?[0-9]{4,}\z"))
+            if (!Regex.IsMatch(ids[i], @"\A(INNER|OUTER)-(?:[1-9][0-9]?P-(?:\d{2}[A-HJ-M]\d{2}|\d{6}-B\d{2,3})-)?[0-9]{4,}\z"))
                 throw new ArgumentException("ID label box tidak valid: " + ids[i]);
         }
 
@@ -310,8 +310,8 @@ public static class ArgoxPplb
         {
             string img = Path.Combine(templateDir, "inner-3p.jpg");
             if (!File.Exists(img)) img = Path.Combine(templateDir, "inner-1p.jpg");
-            string[] ids = new string[] { "INNER-3P-261224-B01-0001" };
-            string[] captions = new string[] { "261224-B01 \u2022 0001" };
+            string[] ids = new string[] { "INNER-3P-26M30-0001" };
+            string[] captions = new string[] { "26M30 \u2022 0001" };
             string[][] mats = new string[][] { sampleMatrix };
             return BuildTemplate(img, ids, captions, mats, 75.0, 75.0,
                 6.0 + qrOffsetXMm, 58.6 + qrOffsetYMm, 11.8, false, 1, 0.0, leftMarginMm, verticalGapMm);
@@ -321,8 +321,8 @@ public static class ArgoxPplb
         {
             string img = Path.Combine(templateDir, "outer-3p.jpg");
             if (!File.Exists(img)) img = Path.Combine(templateDir, "outer-1p.jpg");
-            string[] ids = new string[] { "OUTER-3P-261224-B01-0001", "OUTER-3P-261224-B01-0002" };
-            string[] captions = new string[] { "261224-B01 \u2022 0001", "261224-B01 \u2022 0002" };
+            string[] ids = new string[] { "OUTER-3P-26M30-0001", "OUTER-3P-26M30-0002" };
+            string[] captions = new string[] { "26M30 \u2022 0001", "26M30 \u2022 0002" };
             string[][] mats = new string[][] { sampleMatrix, sampleMatrix };
             return BuildTemplate(img, ids, captions, mats, 130.0, 50.0,
                 66.0 + qrOffsetXMm, 37.5 + qrOffsetYMm, 8.6, true, 2, 5.0, leftMarginMm, verticalGapMm, outerScale);

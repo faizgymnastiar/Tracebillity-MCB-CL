@@ -19,28 +19,24 @@ public sealed class ProductionController : BaseApiController
     ];
 
     private readonly IProductionSessionService _production;
-    private readonly Infrastructure.Foundation.LabelStore _labels;
 
     public ProductionController(IConfigService config, IAccountService accounts,
-        Infrastructure.Foundation.TraceDbOptions options, IProductionSessionService production,
-        Infrastructure.Foundation.LabelStore labels)
+        Infrastructure.Foundation.TraceDbOptions options, IProductionSessionService production)
         : base(config, accounts, options)
     {
         _production = production;
-        _labels = labels;
     }
 
     public sealed record ActiveWorkOrderRequest(string? Number, string? LineId);
 
     public sealed record SelectLineRequest(string? LineId);
 
-    /// <summary>Saran kode batch berikutnya (B51, B52, ...) untuk tanggal produksi tertentu.</summary>
-    [HttpGet("next-batch")]
-    public IActionResult NextBatch([FromQuery] string? date = null)
+    /// <summary>Batch PLN (huruf bulan + tanggal) dan nomor urut serial berikutnya untuk SKU pada tanggal produksi.</summary>
+    [HttpGet("next-serial")]
+    public IActionResult NextSerial([FromQuery] string? skuId = null, [FromQuery] string? date = null)
     {
         RequireCaller(ManagePermissions);
-        var targetDate = string.IsNullOrWhiteSpace(date) ? Wib.IsoDate() : date.Trim();
-        return Ok(new { date = targetDate, batchCode = _labels.NextSuggestedBatchCode(targetDate) });
+        return Ok(_production.GetNextSerial(skuId, date));
     }
 
     /// <summary>Konteks produksi aktif untuk Line yang diikuti akun login beserta sesi Line aktif.</summary>
