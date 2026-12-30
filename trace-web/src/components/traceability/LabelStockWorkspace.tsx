@@ -300,7 +300,9 @@ export function LabelStockWorkspace({
       }
       const payload = (await response.json()) as LabelBatchDetail;
       setDetail(payload);
-      setSelected([]);
+      // Muat ulang batch yang sama tidak boleh menghapus centang: centang kosong berarti seluruh batch.
+      const known = new Set(payload.labels.map((label) => label.id));
+      setSelected((current) => current.filter((id) => known.has(id)));
     } catch {
       setError('Tidak dapat menghubungi server label.');
     } finally {
@@ -311,7 +313,9 @@ export function LabelStockWorkspace({
   useEffect(() => {
     if (!detail) return undefined;
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setDetail(null);
+      if (event.key !== 'Escape') return;
+      setDetail(null);
+      setSelected([]);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -428,6 +432,13 @@ export function LabelStockWorkspace({
     }
   };
 
+  const closeDetail = (): void => {
+    setDetail(null);
+    setSelected([]);
+    setError('');
+    setNotice('');
+  };
+
   const toggleLabel = (labelId: string): void => {
     setSelected((current) =>
       current.includes(labelId) ? current.filter((item) => item !== labelId) : [...current, labelId],
@@ -473,7 +484,7 @@ export function LabelStockWorkspace({
           ? result.reused
             ? `Batch ini sudah ada di antrean Argox (Job ${result.job.id.slice(0, 8)}). ` +
               'Akan otomatis dicetak saat gulungan yang sesuai aktif.'
-            : `Job ${result.job.id.slice(0, 8)} masuk antrean Argox Otomatis. ` +
+            : `${formatNumber(result.job.quantity)} label masuk antrean Argox (Job ${result.job.id.slice(0, 8)}). ` +
               'Printer di PC operator akan mencetak otomatis sesuai gulungan aktif.'
           : `Job ${result.job.kind === 'REPRINT' ? 'cetak ulang' : 'cetak pertama'} ${result.job.quantity} label dibuat`
             + `${result.exportFilename ? ` dan ${result.exportFilename} diunduh` : ''}. `
@@ -489,6 +500,56 @@ export function LabelStockWorkspace({
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Kirim label tercentang (atau seluruh batch bila tanpa centang) ke antrean aplikasi Argox. */
+  const sendToArgox = async (batch: LabelBatchInfo, labelIds: string[]): Promise<void> => {
+    const wholeBatch = labelIds.length === 0 || labelIds.length === batch.quantity;
+    if (wholeBatch && !window.confirm(
+      `Cetak SELURUH batch ${batch.id} (${formatNumber(batch.quantity)} label)?\n\n`
+      + 'Untuk mencetak sebagian, pilih Batal lalu centang label yang diinginkan.',
+    )) return;
+
+    if (!wholeBatch) {
+      // Job satu batch penuh yang masih menunggu akan ikut tercetak; tawarkan pembatalan lebih dulu.
+      setBusy(true);
+      setError('');
+      setNotice('');
+      try {
+        const response = await fetch('/api/v1/labels/usb-queue', { cache: 'no-store' });
+        if (!response.ok) {
+          setError(await readError(response, 'Antrean Argox gagal diperiksa. Label belum dikirim.'));
+          return;
+        }
+        const queue = (await response.json()) as { jobs: Array<{ jobId: string; batchId: string; quantity: number }> };
+        const waiting = queue.jobs.filter((job) => job.batchId === batch.id && job.quantity === batch.quantity);
+        if (waiting.length > 0) {
+          const total = waiting.reduce((sum, job) => sum + job.quantity, 0);
+          if (!window.confirm(
+            `Cetak SELURUH batch ini (${formatNumber(total)} label) masih menunggu di antrean Argox.\n\n`
+            + `OK: batalkan antrean itu, lalu cetak hanya ${labelIds.length} label terpilih.\n`
+            + 'Batal: tidak ada yang dikirim atau diubah.',
+          )) return;
+          for (const job of waiting) {
+            const cancelled = await fetch(`/api/v1/labels/print-jobs/${encodeURIComponent(job.jobId)}/usb/cancel`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            });
+            if (!cancelled.ok) {
+              setError(`${await readError(cancelled, 'Job lama gagal dibatalkan.')} Label terpilih belum dikirim.`);
+              return;
+            }
+          }
+        }
+      } catch {
+        setError('Tidak dapat menghubungi server label. Label belum dikirim.');
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    await createJob(batch.id, wholeBatch ? [] : labelIds, 'DIRECT_PRINTER');
   };
 
   const submitConfirm = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -1585,7 +1646,7 @@ export function LabelStockWorkspace({
           aria-modal="true"
           aria-label={detail ? `Rincian batch ${detail.batch.id}` : 'Memuat rincian batch'}
           onClick={() => {
-            if (!detailBusy) setDetail(null);
+            if (!detailBusy) closeDetail();
           }}
         >
           <div
@@ -1639,7 +1700,7 @@ export function LabelStockWorkspace({
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => setDetail(null)}
+                  onClick={closeDetail}
                   disabled={detailBusy}
                   aria-label="Tutup popup rincian batch"
                 >
@@ -1652,6 +1713,8 @@ export function LabelStockWorkspace({
               <EmptyState>Memuat daftar ID & payload pada batch…</EmptyState>
             ) : detail ? (
               <div className="stack">
+                {error ? <div className="scan-alert error" role="alert">{error}</div> : null}
+                {notice ? <div className="scan-alert ok" role="status">{notice}</div> : null}
                 <DataTable
                   columns={labelColumns}
                   rows={detail.labels}
@@ -1675,9 +1738,12 @@ export function LabelStockWorkspace({
                         <button
                           type="button"
                           disabled={busy || !canManage}
-                          onClick={() => void createJob(detail.batch.id, selected, 'DIRECT_PRINTER')}
+                          onClick={() => void sendToArgox(detail.batch, selected)}
                         >
-                          <Icon name="print" size={14} /> Kirim ke Argox Otomatis
+                          <Icon name="print" size={14} />{' '}
+                          {selected.length > 0 && selected.length !== detail.batch.quantity
+                            ? `Kirim ${formatNumber(selected.length)} label terpilih ke Argox`
+                            : `Kirim seluruh batch (${formatNumber(detail.batch.quantity)}) ke Argox`}
                         </button>
                       ) : null}
                       <button
